@@ -668,8 +668,8 @@ object HiLinkXmlParser {
         return """<?xml version="1.0" encoding="UTF-8"?><request><username>${escapeXml(username)}</username><firstnonce>${escapeXml(firstNonce)}</firstnonce><mode>1</mode></request>"""
     }
 
-    fun buildAuthLoginXml(clientProofHex: String, finalNonce: String): String {
-        return """<?xml version="1.0" encoding="UTF-8"?><request><clientproof>${escapeXml(clientProofHex)}</clientproof><finalnonce>${escapeXml(finalNonce)}</finalnonce></request>"""
+    fun buildAuthLoginXml(username: String, clientProofHex: String, finalNonce: String): String {
+        return """<?xml version="1.0" encoding="UTF-8"?><request><username>${escapeXml(username)}</username><clientproof>${escapeXml(clientProofHex)}</clientproof><finalnonce>${escapeXml(finalNonce)}</finalnonce></request>"""
     }
 
     fun buildLegacyLoginXml(username: String, encodedPassword: String): String {

@@ -385,7 +385,11 @@ class HiLinkClient(
             serverNonce = challenge.serverNonce
         )
 
-        val authXml = HiLinkXmlParser.buildAuthLoginXml(scram.clientProofHex, challenge.serverNonce)
+        val authXml = HiLinkXmlParser.buildAuthLoginXml(
+            username = credentials.username,
+            clientProofHex = scram.clientProofHex,
+            finalNonce = challenge.serverNonce
+        )
         val (authCode, authBody) = postXmlRequest(
             credentials.host,
             "/api/user/authentication_login",

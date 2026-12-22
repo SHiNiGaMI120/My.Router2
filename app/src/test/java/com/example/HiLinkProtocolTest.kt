@@ -97,4 +97,46 @@ class HiLinkProtocolTest {
             xml
         )
     }
+
+    @Test
+    fun pbkdf2HmacSha256_matchesStandardTestVectors() {
+        val dk1 = ScramSha256.pbkdf2HmacSha256(
+            password = "password".toByteArray(Charsets.UTF_8),
+            salt = "salt".toByteArray(Charsets.UTF_8),
+            iterations = 1,
+            keyLengthBytes = 32
+        )
+        assertEquals(
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+            ScramSha256.bytesToHex(dk1)
+        )
+
+        val dk2 = ScramSha256.pbkdf2HmacSha256(
+            password = "password".toByteArray(Charsets.UTF_8),
+            salt = "salt".toByteArray(Charsets.UTF_8),
+            iterations = 2,
+            keyLengthBytes = 32
+        )
+        assertEquals(
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43",
+            ScramSha256.bytesToHex(dk2)
+        )
+    }
+
+    @Test
+    fun scramNonceAndAuthXml_matchHiLinkFormat() {
+        val nonce = ScramSha256.generateClientNonce()
+        assertEquals(64, nonce.length)
+        assertTrue(nonce.matches(Regex("^[0-9a-f]{64}$")))
+
+        val xml = HiLinkXmlParser.buildAuthLoginXml(
+            username = "admin",
+            clientProofHex = "deadbeef",
+            finalNonce = "servernonce123"
+        )
+        assertEquals(
+            """<?xml version="1.0" encoding="UTF-8"?><request><username>admin</username><clientproof>deadbeef</clientproof><finalnonce>servernonce123</finalnonce></request>""",
+            xml
+        )
+    }
 }
