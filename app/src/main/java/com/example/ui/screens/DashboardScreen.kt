@@ -452,6 +452,92 @@ fun DashboardScreen(
             }
         }
 
+        // Monthly traffic card (from /api/monitoring/month-statistics)
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_monthly_traffic")
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DataUsage,
+                            contentDescription = null,
+                            tint = OrangeBright,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.section_traffic_monthly),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (!traffic.hasMonthlyStats) {
+                        Text(
+                            text = stringResource(R.string.duration_unavailable),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        val monthTotalBytes = traffic.monthDownloadBytes + traffic.monthUploadBytes
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TrafficMetricBox(
+                                label = stringResource(R.string.label_download),
+                                value = LocalNetworkHelper.formatBytes(traffic.monthDownloadBytes),
+                                icon = Icons.Rounded.ArrowDownward,
+                                tint = SignalTeal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TrafficMetricBox(
+                                label = stringResource(R.string.label_upload),
+                                value = LocalNetworkHelper.formatBytes(traffic.monthUploadBytes),
+                                icon = Icons.Rounded.ArrowUpward,
+                                tint = OrangeBright,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.label_total),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LtrMonoText(
+                                    text = LocalNetworkHelper.formatBytes(monthTotalBytes),
+                                    fontSize = 15
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Separate Cumulative Total card (since last router counter reset)
         if (traffic.hasCumulativeStats) {
             item {

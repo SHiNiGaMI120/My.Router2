@@ -265,11 +265,47 @@ object HiLinkXmlParser {
     fun parseMonthStatistics(xml: String): TrafficStats {
         val flat = parseFlatMap(xml)
         if (flat.isEmpty()) return TrafficStats(isAvailable = false)
-        val monthDownRaw = flat["CurrentMonthDownload"]?.toLongOrNull()
-        val monthUpRaw = flat["CurrentMonthUpload"]?.toLongOrNull()
-        val monthDurationRaw = flat["MonthDuration"]?.toLongOrNull()
-        val monthStart = (flat["MonthLastClearTime"] ?: flat["StartDate"] ?: flat["CycleStart"])
-            ?.takeIf { it.isNotBlank() }
+        val monthDownRaw = firstLong(
+            flat,
+            "CurrentMonthDownload",
+            "MonthDownload",
+            "MonthlyDownload",
+            "CurrentMonthRx",
+            "TotalMonthDownload",
+            "MonthRx",
+            "RxMonth",
+            "MonthDown",
+            "CurrentMonthDownloadBytes"
+        )
+        val monthUpRaw = firstLong(
+            flat,
+            "CurrentMonthUpload",
+            "MonthUpload",
+            "MonthlyUpload",
+            "CurrentMonthTx",
+            "TotalMonthUpload",
+            "MonthTx",
+            "TxMonth",
+            "MonthUp",
+            "CurrentMonthUploadBytes"
+        )
+        val monthDurationRaw = firstLong(
+            flat,
+            "MonthDuration",
+            "CurrentMonthDuration",
+            "MonthlyDuration",
+            "MonthConnectTime",
+            "CurrentMonthTime"
+        )
+        val monthStart = firstNonBlank(
+            flat,
+            "MonthLastClearTime",
+            "StartDate",
+            "CycleStart",
+            "StartDay",
+            "MonthStartTime",
+            "LastClearTime"
+        )
         val hasAny = monthDownRaw != null || monthUpRaw != null
         return TrafficStats(
             monthDownloadBytes = monthDownRaw ?: 0L,
@@ -280,6 +316,22 @@ object HiLinkXmlParser {
             isMonthly = hasAny,
             isAvailable = hasAny
         )
+    }
+
+    private fun firstLong(flat: Map<String, String>, vararg keys: String): Long? {
+        for (key in keys) {
+            val parsed = flat[key]?.trim()?.toLongOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private fun firstNonBlank(flat: Map<String, String>, vararg keys: String): String? {
+        for (key in keys) {
+            val value = flat[key]?.trim()
+            if (!value.isNullOrEmpty()) return value
+        }
+        return null
     }
 
     fun parseConnectedDevices(

@@ -479,6 +479,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val state = _uiState.value
         if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
+        stopAutoRefresh()
         // Set busy flag synchronously before launching to prevent double-taps
         _uiState.update {
             it.copy(
@@ -537,6 +538,12 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 showBanner("تعذّر تنفيذ العملية. تحقق من الاتصال وحاول مجددًا.", isError = true)
+            } finally {
+                _uiState.update {
+                    if (it.isPerformingAction) it.copy(isPerformingAction = false, activeActionMac = null)
+                    else it
+                }
+                startAutoRefreshIfNeeded()
             }
         }
     }

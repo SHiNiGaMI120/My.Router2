@@ -64,6 +64,25 @@ class ExampleRobolectricTest {
   }
 
   @Test
+  fun `parseMonthStatistics accepts alternative monthly field names`() {
+    val xml = """
+      <response>
+        <MonthDownload>5368709120</MonthDownload>
+        <CurrentMonthTx>1073741824</CurrentMonthTx>
+        <CurrentMonthDuration>86400</CurrentMonthDuration>
+        <StartDay>2026-12-01</StartDay>
+      </response>
+    """.trimIndent()
+    val stats = HiLinkXmlParser.parseMonthStatistics(xml)
+    assertTrue(stats.hasMonthlyStats)
+    assertTrue(stats.isAvailable)
+    assertEquals(5368709120L, stats.monthDownloadBytes)
+    assertEquals(1073741824L, stats.monthUploadBytes)
+    assertEquals(86400L, stats.monthDurationSeconds)
+    assertEquals("2026-12-01", stats.monthStartDate)
+  }
+
+  @Test
   fun `buildUpdatedMacFilterXml preserves empty ex macfilters format status and extra fields`() {
     val readXml = """
       <response>

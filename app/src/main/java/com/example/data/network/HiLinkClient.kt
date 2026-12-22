@@ -21,6 +21,7 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -36,6 +37,7 @@ class HiLinkClient(
 ) {
     private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
     private val authMutex = Mutex()
+    private val operationMutex = Mutex()
 
     private val sessionCookies = LinkedHashMap<String, String>()
     private val tokenLock = Any()
@@ -92,6 +94,7 @@ class HiLinkClient(
     private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
         .addInterceptor(localOnlyInterceptor)
+        .protocols(listOf(Protocol.HTTP_1_1))
         .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
@@ -233,7 +236,8 @@ class HiLinkClient(
         host: String,
         path: String,
         xmlBody: String,
-        token: String? = nextTokenOrNull()
+        token: String? = nextTokenOrNull(),
+        extraHeaders: Map<String, String> = emptyMap()
     ): Pair<Int, String> {
         val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
@@ -244,7 +248,22 @@ class HiLinkClient(
         if (!token.isNullOrBlank()) {
             builder.header("__RequestVerificationToken", token)
         }
+        extraHeaders.forEach { (key, value) ->
+            builder.header(key, value)
+        }
         return executeRaw(builder.build())
+    }
+
+    private fun isBrokenPipe(e: Throwable): Boolean {
+        var current: Throwable? = e
+        while (current != null) {
+            val msg = current.message
+            if (msg != null && msg.contains("broken pipe", ignoreCase = true)) {
+                return true
+            }
+            current = current.cause
+        }
+        return false
     }
 
     /**
@@ -553,32 +572,35 @@ class HiLinkClient(
     }
 
     suspend fun rebootRouter() = withContext(Dispatchers.IO) {
-        executeWithAutoRelogin { creds ->
-            val freshToken = fetchFreshSesTokToken(creds.host)
-            val xmlPayload = HiLinkXmlParser.buildRebootXml()
-            val (code, body) = postXmlRequest(
-                host = creds.host,
-                path = "/api/device/control",
-                xmlBody = xmlPayload,
-                token = freshToken
-            )
-            val errCode = HiLinkXmlParser.parseErrorCode(body)
-            if (errCode != null) {
-                throw mapHiLinkError(errCode)
-            }
-            if (code !in 200..299 || !HiLinkXmlParser.isOkResponse(body)) {
-                throw RouterException(
-                    type = RouterErrorType.API_ERROR,
-                    message = "رفض الراوتر أمر إعادة التشغيل (HTTP $code)."
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val freshToken = fetchFreshSesTokToken(creds.host)
+                val xmlPayload = HiLinkXmlParser.buildRebootXml()
+                val (code, body) = postXmlRequest(
+                    host = creds.host,
+                    path = "/api/device/control",
+                    xmlBody = xmlPayload,
+                    token = freshToken
                 )
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null) {
+                    throw mapHiLinkError(errCode)
+                }
+                if (code !in 200..299 || !HiLinkXmlParser.isOkResponse(body)) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "رفض الراوتر أمر إعادة التشغيل (HTTP $code)."
+                    )
+                }
+                // Clear session tokens/cookies as the router will restart and invalidate them
+                clearSession()
             }
-            // Clear session tokens/cookies as the router will restart and invalidate them
-            clearSession()
         }
     }
 
     suspend fun fetchDashboardSnapshot(): DashboardSnapshot = withContext(Dispatchers.IO) {
-        executeWithAutoRelogin { creds ->
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
             val notes = mutableListOf<String>()
             val localIp = localNetworkHelper.getLocalIpv4Address()
 
@@ -662,6 +684,7 @@ class HiLinkClient(
                     notes = notes
                 )
             )
+            }
         }
     }
 
@@ -789,6 +812,7 @@ class HiLinkClient(
         targetSsidIndices: List<String> = emptyList(),
         onBeforeSendPayload: ((ssidIndex: String, payloadBytes: Int, rawBytes: Int) -> Unit)? = null
     ): DashboardSnapshot = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
         val creds = currentCredentials ?: throw RouterException(
             type = RouterErrorType.SESSION_EXPIRED,
             message = "انتهت الجلسة. يرجى تسجيل الدخول مجددًا.",
@@ -954,7 +978,7 @@ class HiLinkClient(
                 onBeforeSendPayload?.invoke(targetSsidFilter.index, payloadBytes, rawBytes)
 
                 val token = try {
-                    nextTokenOrNull() ?: fetchFreshSesTokToken(creds.host)
+                    fetchFreshSesTokToken(creds.host)
                 } catch (e: RouterException) {
                     val shouldRelogin = !didReloginRetry && (
                         e.type == RouterErrorType.SESSION_EXPIRED ||
@@ -982,8 +1006,31 @@ class HiLinkClient(
                     )
                 }
 
+                val origin = baseUrl(creds.host)
+                val macHeaders = mapOf(
+                    "Referer" to "$origin/",
+                    "Origin" to origin,
+                    "Connection" to "close"
+                )
+
                 val sendResult = try {
-                    postXmlRequest(creds.host, endpoint, payload, token = token)
+                    try {
+                        postXmlRequest(creds.host, endpoint, payload, token = token, extraHeaders = macHeaders)
+                    } catch (firstErr: RouterException) {
+                        if (!isBrokenPipe(firstErr)) throw firstErr
+                        client.connectionPool.evictAll()
+                        delay(700L)
+                        val freshRetryToken = fetchFreshSesTokToken(creds.host)
+                        val retryRes = postXmlRequest(
+                            host = creds.host,
+                            path = endpoint,
+                            xmlBody = payload,
+                            token = freshRetryToken,
+                            extraHeaders = macHeaders
+                        )
+                        verifiedAfterDropNote = "أُعيد إرسال طلب الحظر بعد Broken pipe ونجح بعد تفريغ مجمع الاتصالات."
+                        retryRes
+                    }
                 } catch (e: RouterException) {
                     lastSendException = e
                     // If connection dropped after sending, router may have applied it while bouncing Wi-Fi.
@@ -1220,7 +1267,7 @@ class HiLinkClient(
             } else {
                 snapshot.diagnostics.notes
             }
-            return@withContext snapshot.copy(
+            return@withLock snapshot.copy(
                 diagnostics = snapshot.diagnostics.copy(
                     macFilterEndpoint = endpoint.ifBlank { snapshot.diagnostics.macFilterEndpoint },
                     notes = updatedNotes
@@ -1231,6 +1278,7 @@ class HiLinkClient(
             type = RouterErrorType.API_ERROR,
             message = "تعذّر إكمال عملية تحديث قائمة الحظر."
         )
+        }
     }
 
     private fun fetchTrafficStats(host: String, notes: MutableList<String>): Pair<TrafficStats, String> {
@@ -1289,6 +1337,7 @@ class HiLinkClient(
             monthDownloadBytes = monthlyStats?.monthDownloadBytes ?: 0L,
             monthUploadBytes = monthlyStats?.monthUploadBytes ?: 0L,
             monthDurationSeconds = monthlyStats?.monthDurationSeconds ?: 0L,
+            monthStartDate = monthlyStats?.monthStartDate,
             hasMonthlyStats = monthlyStats?.hasMonthlyStats == true,
             currentConnectSeconds = trafficStats?.currentConnectSeconds ?: (monthlyStats?.monthDurationSeconds ?: 0L),
             downloadRateBps = trafficStats?.downloadRateBps ?: 0L,
