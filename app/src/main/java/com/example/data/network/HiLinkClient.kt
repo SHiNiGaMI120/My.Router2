@@ -135,6 +135,22 @@ class HiLinkClient(
         }
     }
 
+    private fun clearTokens() {
+        synchronized(tokenLock) {
+            latestTokenOne = null
+            latestTokenTwo = null
+        }
+    }
+
+    private fun replaceTokenPair(tokenOne: String?, tokenTwo: String?) {
+        val cleanOne = tokenOne?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTwo = tokenTwo?.trim()?.takeIf { it.isNotEmpty() }
+        synchronized(tokenLock) {
+            latestTokenOne = cleanOne
+            latestTokenTwo = cleanTwo
+        }
+    }
+
     private fun updateTokenPair(tokenOne: String?, tokenTwo: String?) {
         val cleanOne = tokenOne?.trim()?.takeIf { it.isNotEmpty() }
         val cleanTwo = tokenTwo?.trim()?.takeIf { it.isNotEmpty() }
@@ -221,7 +237,11 @@ class HiLinkClient(
     private fun executeRaw(request: Request): Pair<Int, String> {
         return try {
             client.newCall(request).execute().use { response ->
-                captureResponseMeta(response)
+                val isApiPath = request.url.encodedPath.startsWith("/api/")
+                val isHtml = response.header("Content-Type")?.contains("text/html", ignoreCase = true) == true
+                if (isApiPath && !isHtml) {
+                    captureResponseMeta(response)
+                }
                 val body = response.body?.string().orEmpty()
                 response.code to body
             }
@@ -298,6 +318,9 @@ class HiLinkClient(
         // Step 1: GET / solely to seed cookies in the host-bound CookieJar (never mix HTML CSRF tokens)
         runCatching { getRequest(host, "/") }
 
+        // Clear any previously stored tokens before fetching SesTokInfo
+        clearTokens()
+
         // Step 2: GET /api/webserver/SesTokInfo using the same CookieJar
         val (code, body) = getRequest(host, "/api/webserver/SesTokInfo")
         val errCode = HiLinkXmlParser.parseErrorCode(body)
@@ -309,7 +332,8 @@ class HiLinkClient(
             if (info != null) {
                 applySesInfo(host, info.sesInfo)
                 if (info.tokInfo.isNotBlank()) {
-                    updateTokenPair(info.tokInfo, null)
+                    // Replace the entire pair: TokInfo in TokenOne and TokenTwo cleared
+                    replaceTokenPair(info.tokInfo, null)
                     return info.tokInfo
                 }
             }
@@ -328,6 +352,7 @@ class HiLinkClient(
      * while preserving the active host-bound CookieJar session cookies.
      */
     private fun fetchFreshSesTokToken(host: String): String {
+        clearTokens()
         val (code, body) = getRequest(host, "/api/webserver/SesTokInfo")
         val errCode = HiLinkXmlParser.parseErrorCode(body)
         if (errCode != null && isAuthOrSessionError(errCode)) {
@@ -338,6 +363,8 @@ class HiLinkClient(
             if (info != null) {
                 applySesInfo(host, info.sesInfo)
                 if (info.tokInfo.isNotBlank()) {
+                    // Replace the entire pair cleanly (TokenTwo stays null); returned token is used immediately
+                    replaceTokenPair(null, null)
                     return info.tokInfo
                 }
             }
