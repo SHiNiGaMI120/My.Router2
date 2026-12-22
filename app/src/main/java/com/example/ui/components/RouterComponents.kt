@@ -414,7 +414,9 @@ fun DeviceCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = LocalNetworkHelper.formatDurationArabic(device.associatedTimeSeconds),
+                                text = device.associatedTimeSeconds?.let {
+                                    LocalNetworkHelper.formatDurationArabic(it)
+                                } ?: stringResource(R.string.duration_unavailable),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

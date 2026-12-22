@@ -137,8 +137,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun saveDataPlan(quotaGbText: String, renewalDayText: String) {
         val normalizedGb = quotaGbText.trim().replace(',', '.')
         val gb = normalizedGb.toDoubleOrNull()
-        if (gb == null || gb <= 0.0) {
-            _uiState.update { it.copy(planSettingsError = "أدخل حجم باقة صحيحًا أكبر من 0.") }
+        if (gb == null || !gb.isFinite() || gb <= 0.0 || gb > DataPlanSettings.MAX_QUOTA_GB) {
+            _uiState.update { it.copy(planSettingsError = "أدخل حجم باقة صحيحًا بين 0.1 و100000 جيجا.") }
             return
         }
         val day = renewalDayText.trim().toIntOrNull()
@@ -221,6 +221,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun connectAndLogin() {
         val state = _uiState.value
+        if (state.isLoggingIn) return
         val host = LocalNetworkHelper.normalizeHost(state.hostInput)
         val user = state.usernameInput.trim()
         val pass = state.passwordInput
@@ -240,8 +241,9 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
         val credentials = RouterCredentials(host = host, username = user, password = pass)
 
+        // Set busy flag synchronously before launching to prevent double-taps
+        _uiState.update { it.copy(isLoggingIn = true, loginError = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoggingIn = true, loginError = null) }
             try {
                 client.login(credentials)
                 storage.save(credentials)
@@ -282,7 +284,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun confirmDeleteSavedCredentials() {
         storage.clear()
-        client.clearSession()
+        client.clearSession(clearCredentials = true)
         stopAutoRefresh()
         _uiState.update {
             it.copy(
@@ -317,7 +319,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshNow() {
         val state = _uiState.value
-        if (!state.isAuthenticated || state.isRefreshing || state.isPerformingAction || state.isRebooting) return
+        if (!state.isAuthenticated || state.isRefreshing || state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
+        _uiState.update { it.copy(isRefreshing = true) }
         viewModelScope.launch {
             performRefresh()
         }
@@ -366,12 +369,14 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun executePendingConfirmAction() {
-        val action = _uiState.value.pendingConfirm ?: return
+        val state = _uiState.value
+        val action = state.pendingConfirm ?: return
         when (action) {
             is PendingConfirmAction.DeleteSavedCredentials -> {
                 confirmDeleteSavedCredentials()
             }
             is PendingConfirmAction.BlockDevice -> {
+                if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
                 if (action.device.isCurrentDevice) {
                     _uiState.update { it.copy(pendingConfirm = null) }
                     showBanner("لا يمكن حظر جهازك الحالي لتجنب فقدان الاتصال بالراوتر.", isError = true)
@@ -381,26 +386,32 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 updateBlockStatus(
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
-                    block = true
+                    block = true,
+                    targetSsid = action.device.associatedSsid
                 )
             }
             is PendingConfirmAction.UnblockConnectedDevice -> {
+                if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
                 _uiState.update { it.copy(pendingConfirm = null) }
                 updateBlockStatus(
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
-                    block = false
+                    block = false,
+                    targetSsid = action.device.associatedSsid
                 )
             }
             is PendingConfirmAction.UnblockBlockedDevice -> {
+                if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
                 _uiState.update { it.copy(pendingConfirm = null) }
                 updateBlockStatus(
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
-                    block = false
+                    block = false,
+                    targetSsid = null
                 )
             }
             PendingConfirmAction.RebootRouter -> {
+                if (state.isRebooting || state.isPerformingAction || state.isLoggingIn) return
                 _uiState.update { it.copy(pendingConfirm = null) }
                 performRouterReboot()
             }
@@ -408,15 +419,17 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun performRouterReboot() {
-        if (_uiState.value.isRebooting) return
+        val state = _uiState.value
+        if (state.isRebooting || state.isPerformingAction || state.isLoggingIn) return
         stopAutoRefresh()
+        // Set busy flag synchronously before launching to prevent double-taps
+        _uiState.update {
+            it.copy(
+                isRebooting = true,
+                refreshError = null
+            )
+        }
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isRebooting = true,
-                    refreshError = null
-                )
-            }
             try {
                 client.rebootRouter()
                 _uiState.update {
@@ -453,19 +466,28 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun updateBlockStatus(macAddress: String, hostName: String, block: Boolean) {
+    private fun updateBlockStatus(
+        macAddress: String,
+        hostName: String,
+        block: Boolean,
+        targetSsid: String? = null
+    ) {
+        val state = _uiState.value
+        if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
+        // Set busy flag synchronously before launching to prevent double-taps
+        _uiState.update {
+            it.copy(
+                isPerformingAction = true,
+                activeActionMac = macAddress.uppercase()
+            )
+        }
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isPerformingAction = true,
-                    activeActionMac = macAddress.uppercase()
-                )
-            }
             try {
                 val updatedSnapshot = client.setDeviceBlocked(
                     macAddress = macAddress,
                     hostName = hostName,
-                    block = block
+                    block = block,
+                    targetSsid = targetSsid
                 )
                 _uiState.update {
                     it.copy(

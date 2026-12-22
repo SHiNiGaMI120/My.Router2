@@ -35,8 +35,15 @@ data class StateLoginInfo(
 
 object HiLinkXmlParser {
 
-    fun parseFlatMap(xml: String): Map<String, String> {
-        val result = linkedMapOf<String, String>()
+    private val DANGEROUS_XML_REGEX = Regex("""<!\s*(DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
+    private const val MACFILTERS_SENTINEL = "__MACFILTERS_SENTINEL__"
+
+    /**
+     * Case-insensitive flat XML parser keeping ALL duplicate values per tag without losing any.
+     * Keys are lowercased for reliable lookup regardless of firmware casing.
+     */
+    fun parseFlatMapAll(xml: String): Map<String, List<String>> {
+        val result = linkedMapOf<String, MutableList<String>>()
         if (xml.isBlank()) return result
         val parser = createParser(xml) ?: return result
         var currentTag: String? = null
@@ -59,8 +66,12 @@ object HiLinkXmlParser {
                         val tag = parser.name
                         if (tag != null && tag == currentTag) {
                             val value = textBuffer.toString().trim()
-                            if (tag != "response" && tag != "request" && tag != "error") {
-                                result[tag] = value
+                            if (!tag.equals("response", ignoreCase = true) &&
+                                !tag.equals("request", ignoreCase = true) &&
+                                !tag.equals("error", ignoreCase = true)
+                            ) {
+                                val key = tag.lowercase(Locale.US)
+                                result.getOrPut(key) { mutableListOf() }.add(value)
                             }
                         }
                         currentTag = null
@@ -73,6 +84,29 @@ object HiLinkXmlParser {
             return result
         }
         return result
+    }
+
+    /**
+     * Case-insensitive flat XML map preserving insertion order.
+     * Lookups match regardless of casing; duplicate tags preserve the first non-blank value
+     * (use [parseFlatMapAll] when all duplicate entries are needed).
+     */
+    fun parseFlatMap(xml: String): Map<String, String> {
+        val all = parseFlatMapAll(xml)
+        val map = object : LinkedHashMap<String, String>() {
+            override fun containsKey(key: String): Boolean {
+                return super.containsKey(key.lowercase(Locale.US))
+            }
+
+            override fun get(key: String): String? {
+                return super.get(key.lowercase(Locale.US))
+            }
+        }
+        all.forEach { (key, values) ->
+            val chosen = values.firstOrNull { it.isNotBlank() } ?: values.firstOrNull().orEmpty()
+            map[key.lowercase(Locale.US)] = chosen
+        }
+        return map
     }
 
     fun parseErrorCode(body: String): String? {
@@ -233,22 +267,17 @@ object HiLinkXmlParser {
         if (flat.isEmpty()) return TrafficStats(isAvailable = false)
         val monthDownRaw = flat["CurrentMonthDownload"]?.toLongOrNull()
         val monthUpRaw = flat["CurrentMonthUpload"]?.toLongOrNull()
-        val monthDuration = (flat["MonthDuration"] ?: flat["CurrentConnectTime"])
-            ?.toLongOrNull() ?: 0L
+        val monthDurationRaw = flat["MonthDuration"]?.toLongOrNull()
+        val monthStart = (flat["MonthLastClearTime"] ?: flat["StartDate"] ?: flat["CycleStart"])
+            ?.takeIf { it.isNotBlank() }
         val hasAny = monthDownRaw != null || monthUpRaw != null
-        val monthDown = monthDownRaw ?: 0L
-        val monthUp = monthUpRaw ?: 0L
         return TrafficStats(
-            currentDownloadBytes = monthDown,
-            currentUploadBytes = monthUp,
-            totalDownloadBytes = monthDown,
-            totalUploadBytes = monthUp,
-            monthDownloadBytes = monthDown,
-            monthUploadBytes = monthUp,
-            monthDurationSeconds = monthDuration,
+            monthDownloadBytes = monthDownRaw ?: 0L,
+            monthUploadBytes = monthUpRaw ?: 0L,
+            monthDurationSeconds = monthDurationRaw ?: 0L,
+            monthStartDate = monthStart,
             hasMonthlyStats = hasAny,
-            currentConnectSeconds = monthDuration,
-            isMonthly = true,
+            isMonthly = hasAny,
             isAvailable = hasAny
         )
     }
@@ -316,12 +345,14 @@ object HiLinkXmlParser {
                 val iface = item.optString("InterfaceType")
                     .ifBlank { item.optString("Layer2Interface") }
                 val ssid = item.optString("AssociatedSsid")
-                val duration = item.optLong("LeaseTime", 0L).takeIf { it > 0 }
-                    ?: item.optLong("ActiveTime", 0L).takeIf { it > 0 }
-                    ?: item.optLong("AssociatedTime", 0L)
+                    .ifBlank { item.optString("SsidName") }
+                    .ifBlank { item.optString("Ssid") }
+                    .takeIf { it.isNotBlank() }
+                // Only read actual connection duration fields (never fall back to DHCP LeaseTime)
+                val duration = firstLongFromJson(item, DEVICE_DURATION_KEYS)
                 val band = inferBand(
                     interfaceType = iface,
-                    ssid = ssid,
+                    ssid = ssid.orEmpty(),
                     frequency = item.optString("Frequency").ifBlank { item.optString("Radio") },
                     isWirelessHint = item.optString("Layer2Interface")
                 )
@@ -338,6 +369,7 @@ object HiLinkXmlParser {
                         band = band,
                         associatedTimeSeconds = duration,
                         interfaceType = iface,
+                        associatedSsid = ssid,
                         downloadBytes = downloadBytes,
                         uploadBytes = uploadBytes,
                         totalTrafficBytes = totalTrafficBytes,
@@ -400,17 +432,16 @@ object HiLinkXmlParser {
                                 val iface = currentMap["InterfaceType"]
                                     ?: currentMap["Layer2Interface"]
                                     ?: ""
-                                val ssid = currentMap["AssociatedSsid"]
+                                val ssid = (currentMap["AssociatedSsid"]
+                                    ?: currentMap["SsidName"]
                                     ?: currentMap["Ssid"]
-                                    ?: ""
+                                    ?: "").takeIf { it.isNotBlank() }
                                 val freq = currentMap["Frequency"]
                                     ?: currentMap["WifiBand"]
                                     ?: currentMap["AssociatedTimeBand"]
                                     ?: ""
-                                val timeStr = currentMap["AssociatedTime"]
-                                    ?: currentMap["LeaseTime"]
-                                    ?: currentMap["ActiveTime"]
-                                    ?: "0"
+                                // Only read actual connection duration fields (never fall back to DHCP LeaseTime)
+                                val duration = firstLongFromMap(currentMap, DEVICE_DURATION_KEYS)
                                 val downloadBytes = firstLongFromMap(currentMap, DEVICE_DOWNLOAD_KEYS)
                                 val uploadBytes = firstLongFromMap(currentMap, DEVICE_UPLOAD_KEYS)
                                 val totalTrafficBytes = firstLongFromMap(currentMap, DEVICE_TOTAL_KEYS)
@@ -421,9 +452,10 @@ object HiLinkXmlParser {
                                         macAddress = mac,
                                         hostName = name,
                                         ipAddress = ip,
-                                        band = inferBand(iface, ssid, freq, currentMap["Layer2Interface"].orEmpty()),
-                                        associatedTimeSeconds = timeStr.toLongOrNull() ?: 0L,
+                                        band = inferBand(iface, ssid.orEmpty(), freq, currentMap["Layer2Interface"].orEmpty()),
+                                        associatedTimeSeconds = duration,
                                         interfaceType = iface,
+                                        associatedSsid = ssid,
                                         downloadBytes = downloadBytes,
                                         uploadBytes = uploadBytes,
                                         totalTrafficBytes = totalTrafficBytes,
@@ -447,6 +479,9 @@ object HiLinkXmlParser {
         return devices
     }
 
+    private val DEVICE_DURATION_KEYS = listOf(
+        "AssociatedTime", "ActiveTime", "OnlineTime", "UpTime", "ConnectTime"
+    )
     private val DEVICE_DOWNLOAD_KEYS = listOf(
         "TotalDownload", "DownloadBytes", "RxBytes", "RecvBytes", "DownBytes",
         "Download", "DownFlow", "TotalRxBytes", "RecvFlow"
@@ -493,31 +528,33 @@ object HiLinkXmlParser {
     ): WifiBand {
         val combined = "$interfaceType $ssid $frequency $isWirelessHint".lowercase(Locale.US)
         return when {
-            combined.contains("5g") ||
+            combined.contains("5ghz") ||
                 combined.contains("5.0") ||
-                combined.contains("ssid5") ||
-                combined.contains("ssid2") ||
-                combined.contains("ssid4") ||
+                combined.contains("wifi_5g") ||
+                combined.contains("5g") ||
                 combined.contains("wlan1") ||
-                combined.contains("eth5") ||
                 combined.contains("radio1") -> WifiBand.BAND_5_GHZ
-            combined.contains("2.4") ||
+            combined.contains("2.4ghz") ||
+                combined.contains("2.4") ||
                 combined.contains("24g") ||
-                combined.contains("ssid1") ||
-                combined.contains("ssid0") ||
+                combined.contains("wifi_24g") ||
                 combined.contains("wlan0") ||
                 combined.contains("radio0") -> WifiBand.BAND_24_GHZ
             combined.contains("ethernet") ||
-                combined.contains("lan") && !combined.contains("wlan") -> WifiBand.ETHERNET
-            combined.contains("wireless") || combined.contains("wi-fi") || combined.contains("wifi") ->
-                WifiBand.BAND_24_GHZ
+                (Regex("""\blan\b""").containsMatchIn(combined) && !combined.contains("wlan")) -> WifiBand.ETHERNET
             else -> WifiBand.UNKNOWN
         }
     }
 
     fun parseMacFilterState(xml: String, endpointUsed: String, usedFallback: Boolean): MacFilterState {
         val ssids = mutableListOf<SsidMacFilter>()
-        val parser = createParser(xml) ?: return MacFilterState(endpointUsed, emptyList(), usedFallback)
+        val parser = createParser(xml) ?: return MacFilterState(
+            endpointUsed = endpointUsed,
+            ssidFilters = emptyList(),
+            usedFallbackEndpoint = usedFallback,
+            parseComplete = false,
+            parseError = "تعذّر تهيئة محلل XML لقائمة الحظر"
+        )
 
         var inSsid = false
         var inNestedMacFilter = false
@@ -530,6 +567,7 @@ object HiLinkXmlParser {
         val textBuffer = StringBuilder()
 
         var ssidFields = linkedMapOf<String, String>()
+        var ssidOrderedFields = mutableListOf<Pair<String, String>>()
         var nestedEntries = mutableListOf<MacFilterEntry>()
         var nestedValue = ""
         var nestedHostname = ""
@@ -550,12 +588,16 @@ object HiLinkXmlParser {
                                 macValueTagName = "value"
                                 macHostTagName = "hostname"
                                 ssidFields = linkedMapOf()
+                                ssidOrderedFields = mutableListOf()
                                 nestedEntries = mutableListOf()
                                 currentTag = null
                             }
                             inSsid && tag.equals("macfilters", ignoreCase = true) -> {
                                 sawMacFiltersTag = true
                                 macFiltersTagName = tag
+                                if (ssidOrderedFields.none { it.first == MACFILTERS_SENTINEL }) {
+                                    ssidOrderedFields.add(MACFILTERS_SENTINEL to "")
+                                }
                                 currentTag = null
                             }
                             inSsid && tag.equals("macfilter", ignoreCase = true) -> {
@@ -604,6 +646,7 @@ object HiLinkXmlParser {
                                 ssids.add(
                                     buildSsidFilter(
                                         fields = ssidFields,
+                                        orderedFields = ssidOrderedFields,
                                         nestedEntries = nestedEntries,
                                         sawMacFiltersTag = sawMacFiltersTag,
                                         macFiltersTagName = macFiltersTagName,
@@ -630,7 +673,9 @@ object HiLinkXmlParser {
                                 textBuffer.clear()
                             }
                             inSsid && tag != null && tag == currentTag -> {
-                                ssidFields[tag] = textBuffer.toString().trim()
+                                val v = textBuffer.toString().trim()
+                                ssidFields[tag] = v
+                                ssidOrderedFields.add(tag to v)
                                 currentTag = null
                                 textBuffer.clear()
                             }
@@ -639,31 +684,101 @@ object HiLinkXmlParser {
                 }
                 event = parser.next()
             }
-        } catch (_: Exception) {
-            return MacFilterState(endpointUsed, ssids, usedFallback)
+        } catch (e: Exception) {
+            return MacFilterState(
+                endpointUsed = endpointUsed,
+                ssidFilters = ssids,
+                usedFallbackEndpoint = usedFallback,
+                parseComplete = false,
+                parseError = "خطأ أثناء تحليل رد قائمة الحظر: ${e.javaClass.simpleName}: ${e.message}"
+            )
         }
 
-        // Some single-SSID firmwares return fields directly under <response> without <Ssid>
+        if (inSsid || inNestedMacFilter) {
+            return MacFilterState(
+                endpointUsed = endpointUsed,
+                ssidFilters = ssids,
+                usedFallbackEndpoint = usedFallback,
+                parseComplete = false,
+                parseError = "رد قائمة الحظر غير مكتمل (وسم XML غير مغلق)"
+            )
+        }
+
+        // Single-SSID firmwares returning fields directly under <response> without <Ssid>
+        var isFlat = false
         if (ssids.isEmpty()) {
+            val flatOrdered = parseFlatOrdered(xml)
             val flat = parseFlatMap(xml)
             if (flat.keys.any {
                     it.equals("WifiMacFilterStatus", ignoreCase = true) ||
                         it.startsWith("WifiMacFilterMac", ignoreCase = true)
                 }
             ) {
-                ssids.add(buildSsidFilter(flat, emptyList()))
+                isFlat = true
+                ssids.add(buildSsidFilter(flat, flatOrdered, emptyList()))
             }
+        }
+
+        if (ssids.isEmpty()) {
+            return MacFilterState(
+                endpointUsed = endpointUsed,
+                ssidFilters = emptyList(),
+                usedFallbackEndpoint = usedFallback,
+                parseComplete = false,
+                parseError = "لم يُعثر على أي شبكة SSID صالحة في رد قائمة الحظر"
+            )
         }
 
         return MacFilterState(
             endpointUsed = endpointUsed,
             ssidFilters = ssids,
-            usedFallbackEndpoint = usedFallback
+            usedFallbackEndpoint = usedFallback,
+            parseComplete = true,
+            parseError = null,
+            isFlatResponse = isFlat
         )
+    }
+
+    private fun parseFlatOrdered(xml: String): List<Pair<String, String>> {
+        val list = mutableListOf<Pair<String, String>>()
+        val parser = createParser(xml) ?: return list
+        var currentTag: String? = null
+        val textBuffer = StringBuilder()
+        try {
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        currentTag = parser.name
+                        textBuffer.clear()
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (currentTag != null) textBuffer.append(parser.text)
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val tag = parser.name
+                        if (tag != null && tag == currentTag &&
+                            !tag.equals("response", ignoreCase = true) &&
+                            !tag.equals("request", ignoreCase = true) &&
+                            !tag.equals("error", ignoreCase = true)
+                        ) {
+                            list.add(tag to textBuffer.toString().trim())
+                        }
+                        currentTag = null
+                        textBuffer.clear()
+                    }
+                }
+                event = parser.next()
+            }
+        } catch (_: Exception) {
+            return list
+        }
+        return list
     }
 
     private fun buildSsidFilter(
         fields: Map<String, String>,
+        orderedFields: List<Pair<String, String>>,
         nestedEntries: List<MacFilterEntry>,
         sawMacFiltersTag: Boolean = false,
         macFiltersTagName: String = "macfilters",
@@ -671,28 +786,52 @@ object HiLinkXmlParser {
         macValueTagName: String = "value",
         macHostTagName: String = "hostname"
     ): SsidMacFilter {
-        val indexKey = fields.keys.firstOrNull { it.equals("Index", ignoreCase = true) } ?: "Index"
-        val statusKey = fields.keys.firstOrNull { it.equals("WifiMacFilterStatus", ignoreCase = true) }
+        val effectiveOrdered = if (orderedFields.isNotEmpty()) {
+            orderedFields
+        } else {
+            fields.entries.map { it.key to it.value }
+        }
+        val indexKey = effectiveOrdered.firstOrNull { it.first.equals("Index", ignoreCase = true) }?.first ?: "Index"
+        val statusKey = effectiveOrdered.firstOrNull { it.first.equals("WifiMacFilterStatus", ignoreCase = true) }?.first
             ?: "WifiMacFilterStatus"
-        val index = fields[indexKey] ?: "0"
-        val status = fields[statusKey]?.toIntOrNull() ?: 0
+        val index = effectiveOrdered.firstOrNull { it.first.equals("Index", ignoreCase = true) }?.second ?: "0"
+        val status = effectiveOrdered.firstOrNull { it.first.equals("WifiMacFilterStatus", ignoreCase = true) }
+            ?.second?.toIntOrNull() ?: 0
+        val ssidName = effectiveOrdered.firstOrNull {
+            it.first.equals("WifiSsid", ignoreCase = true) ||
+                it.first.equals("SsidName", ignoreCase = true) ||
+                it.first.equals("Name", ignoreCase = true)
+        }?.second?.takeIf { it.isNotBlank() }
 
         val legacyEntries = mutableListOf<MacFilterEntry>()
-        val macRegex = Regex("^WifiMacFilterMac(\\d+)$", RegexOption.IGNORE_CASE)
-        val indexedMacs = fields.entries
-            .mapNotNull { (k, v) ->
-                val match = macRegex.matchEntire(k) ?: return@mapNotNull null
-                val slot = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null
-                slot to v.trim()
+        val macRegex = Regex("^(WifiMacFilterMac)(\\d+)$", RegexOption.IGNORE_CASE)
+        val hostRegex = Regex("^(wifihostname)(\\d+)$", RegexOption.IGNORE_CASE)
+
+        var macTagPrefix = "WifiMacFilterMac"
+        var hostTagPrefix = "wifihostname"
+        val seenSlots = mutableSetOf<Int>()
+
+        val indexedMacs = effectiveOrdered.mapNotNull { (k, v) ->
+            val match = macRegex.matchEntire(k) ?: return@mapNotNull null
+            macTagPrefix = match.groupValues[1]
+            val slot = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            seenSlots.add(slot)
+            slot to v.trim()
+        }.sortedBy { it.first }
+
+        effectiveOrdered.forEach { (k, _) ->
+            hostRegex.matchEntire(k)?.let { m ->
+                hostTagPrefix = m.groupValues[1]
+                m.groupValues[2].toIntOrNull()?.let { seenSlots.add(it) }
             }
-            .sortedBy { it.first }
+        }
 
         indexedMacs.forEach { (slot, mac) ->
             if (mac.isNotBlank()) {
-                val hostKey = fields.keys.firstOrNull {
-                    it.equals("wifihostname$slot", ignoreCase = true)
-                }
-                val hostName = hostKey?.let { fields[it] }.orEmpty()
+                val hostName = effectiveOrdered.firstOrNull {
+                    it.first.equals("${hostTagPrefix}$slot", ignoreCase = true) ||
+                        it.first.equals("wifihostname$slot", ignoreCase = true)
+                }?.second.orEmpty()
                 legacyEntries.add(
                     MacFilterEntry(
                         macAddress = mac.uppercase(Locale.US),
@@ -711,13 +850,14 @@ object HiLinkXmlParser {
             .distinctBy { it.macAddress.uppercase(Locale.US) }
 
         val extras = linkedMapOf<String, String>()
-        fields.forEach { (key, value) ->
-            val skip = key.equals("Index", ignoreCase = true) ||
+        effectiveOrdered.forEach { (key, value) ->
+            val skip = key == MACFILTERS_SENTINEL ||
+                key.equals("Index", ignoreCase = true) ||
                 key.equals("WifiMacFilterStatus", ignoreCase = true) ||
                 key.equals("macfilters", ignoreCase = true) ||
                 key.equals("macfilter", ignoreCase = true) ||
-                key.matches(Regex("^WifiMacFilterMac\\d+$", RegexOption.IGNORE_CASE)) ||
-                key.matches(Regex("^wifihostname\\d+$", RegexOption.IGNORE_CASE))
+                macRegex.matches(key) ||
+                hostRegex.matches(key)
             if (!skip) {
                 extras[key] = value
             }
@@ -734,95 +874,229 @@ object HiLinkXmlParser {
             macFiltersTagName = macFiltersTagName,
             macFilterItemTagName = macFilterItemTagName,
             macValueTagName = macValueTagName,
-            macHostTagName = macHostTagName
+            macHostTagName = macHostTagName,
+            orderedFields = effectiveOrdered,
+            macSlotCount = seenSlots.size,
+            macTagPrefix = macTagPrefix,
+            hostTagPrefix = hostTagPrefix,
+            ssidName = ssidName
         )
     }
 
     /**
-     * Builds XML payload to block or unblock a MAC address while:
-     * 1) Preserving ALL previously blocked entries on every SSID.
-     * 2) Keeping WifiMacFilterStatus=2 (blacklist mode).
-     * 3) Applying the update across ALL returned SSIDs using the exact XML format read.
+     * Builds XML payload for a single SSID while strictly preserving:
+     * 1) Original field order and tag casing.
+     * 2) Exact count of WifiMacFilterMacX / wifihostnameX empty slots.
+     * 3) Original WifiMacFilterStatus value (never forcing 2 on unrelated or whitelist SSIDs).
+     */
+    fun buildUpdatedMacFilterXmlForSingleSsid(
+        ssid: SsidMacFilter,
+        isFlatResponse: Boolean,
+        targetMac: String,
+        targetHostName: String,
+        block: Boolean
+    ): String {
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+
+        val updatedEntries = ssid.entries.toMutableList()
+        if (block) {
+            val existingIdx = updatedEntries.indexOfFirst {
+                it.macAddress.equals(normalizedMac, ignoreCase = true)
+            }
+            if (existingIdx == -1) {
+                updatedEntries.add(MacFilterEntry(normalizedMac, cleanHostName))
+            } else if (updatedEntries[existingIdx].hostName.isBlank()) {
+                updatedEntries[existingIdx] = MacFilterEntry(normalizedMac, cleanHostName)
+            }
+        } else {
+            updatedEntries.removeAll { it.macAddress.equals(normalizedMac, ignoreCase = true) }
+        }
+
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")
+        if (isFlatResponse) {
+            sb.append("<request>")
+        } else {
+            sb.append("<request><Ssids><Ssid>")
+        }
+
+        appendSsidBodyPreservingOrder(
+            sb = sb,
+            ssid = ssid,
+            updatedEntries = updatedEntries
+        )
+
+        if (isFlatResponse) {
+            sb.append("</request>")
+        } else {
+            sb.append("</Ssid></Ssids></request>")
+        }
+        return sb.toString()
+    }
+
+    private fun appendSsidBodyPreservingOrder(
+        sb: StringBuilder,
+        ssid: SsidMacFilter,
+        updatedEntries: List<MacFilterEntry>
+    ) {
+        val macRegex = Regex("^WifiMacFilterMac(\\d+)$", RegexOption.IGNORE_CASE)
+        val hostRegex = Regex("^wifihostname(\\d+)$", RegexOption.IGNORE_CASE)
+
+        val ordered = if (ssid.orderedFields.isNotEmpty()) {
+            ssid.orderedFields
+        } else {
+            buildList {
+                add(ssid.indexTagName to ssid.index)
+                add(ssid.statusTagName to ssid.status.toString())
+                ssid.extraFields.forEach { (k, v) -> add(k to v) }
+                if (ssid.macSlotFormat == MacSlotFormat.INDEXED_LIST_EX) {
+                    add(MACFILTERS_SENTINEL to "")
+                }
+            }
+        }
+
+        var wroteNested = false
+        val maxExistingSlot = ordered.mapNotNull { (tag, _) ->
+            macRegex.matchEntire(tag)?.groupValues?.get(1)?.toIntOrNull()
+        }.maxOrNull() ?: -1
+
+        // Map entries cleanly into existing numbered slots, keeping empty slots verbatim
+        val slotValues = linkedMapOf<Int, MacFilterEntry?>()
+        val slotsToKeep = if (ssid.macSlotCount > 0) {
+            (0..maxOf(maxExistingSlot, ssid.macSlotCount - 1)).toList()
+        } else emptyList()
+
+        if (ssid.macSlotFormat == MacSlotFormat.INDEXED_LEGACY) {
+            for (slot in slotsToKeep) {
+                slotValues[slot] = updatedEntries.getOrNull(slot)
+            }
+        }
+
+        val emittedMacSlots = mutableSetOf<Int>()
+        val emittedHostSlots = mutableSetOf<Int>()
+
+        for ((tag, value) in ordered) {
+            when {
+                tag == MACFILTERS_SENTINEL -> {
+                    wroteNested = true
+                    appendNestedMacFilters(sb, ssid, updatedEntries)
+                }
+                tag.equals("Index", ignoreCase = true) -> {
+                    sb.append("<$tag>${escapeXml(ssid.index)}</$tag>")
+                }
+                tag.equals("WifiMacFilterStatus", ignoreCase = true) -> {
+                    // Preserve original WifiMacFilterStatus verbatim
+                    sb.append("<$tag>${ssid.status}</$tag>")
+                }
+                macRegex.matches(tag) -> {
+                    val slot = macRegex.matchEntire(tag)!!.groupValues[1].toIntOrNull() ?: 0
+                    emittedMacSlots.add(slot)
+                    val entryMac = if (ssid.macSlotFormat == MacSlotFormat.INDEXED_LEGACY) {
+                        slotValues[slot]?.macAddress.orEmpty()
+                    } else {
+                        value
+                    }
+                    sb.append("<$tag>${escapeXml(entryMac)}</$tag>")
+                }
+                hostRegex.matches(tag) -> {
+                    val slot = hostRegex.matchEntire(tag)!!.groupValues[1].toIntOrNull() ?: 0
+                    emittedHostSlots.add(slot)
+                    val entryHost = if (ssid.macSlotFormat == MacSlotFormat.INDEXED_LEGACY) {
+                        slotValues[slot]?.hostName.orEmpty()
+                    } else {
+                        value
+                    }
+                    sb.append("<$tag>${escapeXml(entryHost)}</$tag>")
+                }
+                else -> {
+                    sb.append("<$tag>${escapeXml(value)}</$tag>")
+                }
+            }
+        }
+
+        if (ssid.macSlotFormat == MacSlotFormat.INDEXED_LIST_EX) {
+            if (!wroteNested) {
+                appendNestedMacFilters(sb, ssid, updatedEntries)
+            }
+        } else {
+            // Append any extra entries that exceeded original slot count
+            val startExtra = (maxExistingSlot + 1).coerceAtLeast(0)
+            for (idx in startExtra until updatedEntries.size) {
+                val entry = updatedEntries[idx]
+                if (!emittedMacSlots.contains(idx)) {
+                    sb.append("<${ssid.macTagPrefix}$idx>${escapeXml(entry.macAddress)}</${ssid.macTagPrefix}$idx>")
+                }
+                if (!emittedHostSlots.contains(idx)) {
+                    sb.append("<${ssid.hostTagPrefix}$idx>${escapeXml(entry.hostName)}</${ssid.hostTagPrefix}$idx>")
+                }
+            }
+        }
+    }
+
+    private fun appendNestedMacFilters(
+        sb: StringBuilder,
+        ssid: SsidMacFilter,
+        entries: List<MacFilterEntry>
+    ) {
+        sb.append("<${ssid.macFiltersTagName}>")
+        entries.forEach { entry ->
+            sb.append("<${ssid.macFilterItemTagName}>")
+            sb.append("<${ssid.macValueTagName}>${escapeXml(entry.macAddress)}</${ssid.macValueTagName}>")
+            sb.append("<${ssid.macHostTagName}>${escapeXml(entry.hostName)}</${ssid.macHostTagName}>")
+            sb.append("</${ssid.macFilterItemTagName}>")
+        }
+        sb.append("</${ssid.macFiltersTagName}>")
+    }
+
+    /**
+     * Multi-SSID helper preserving original WifiMacFilterStatus, exact field order, and empty slots per SSID.
      */
     fun buildUpdatedMacFilterXml(
         currentState: MacFilterState,
         targetMac: String,
         targetHostName: String,
         block: Boolean,
-        useExNestedFormat: Boolean = false
+        targetSsidIndices: Set<String>? = null
     ): String {
         val normalizedMac = targetMac.trim().uppercase(Locale.US)
         val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
 
-        val baseSsids = if (currentState.ssidFilters.isNotEmpty()) {
-            currentState.ssidFilters
-        } else {
-            listOf(
-                SsidMacFilter(
-                    index = "0",
-                    status = MacFilterState.BLACKLIST_STATUS,
-                    entries = emptyList(),
-                    macSlotFormat = if (useExNestedFormat) MacSlotFormat.INDEXED_LIST_EX else MacSlotFormat.INDEXED_LEGACY
-                )
-            )
-        }
-
-        val updatedSsids = baseSsids.map { ssid ->
-            val currentEntries = ssid.entries.toMutableList()
-            if (block) {
-                val existingIdx = currentEntries.indexOfFirst {
-                    it.macAddress.equals(normalizedMac, ignoreCase = true)
-                }
-                if (existingIdx == -1) {
-                    currentEntries.add(MacFilterEntry(normalizedMac, cleanHostName))
-                } else if (currentEntries[existingIdx].hostName.isBlank()) {
-                    currentEntries[existingIdx] = MacFilterEntry(normalizedMac, cleanHostName)
-                }
-                ssid.copy(
-                    status = MacFilterState.BLACKLIST_STATUS,
-                    entries = currentEntries
-                )
-            } else {
-                val filtered = currentEntries.filterNot {
-                    it.macAddress.equals(normalizedMac, ignoreCase = true)
-                }
-                ssid.copy(
-                    status = if (ssid.status == 0) 0 else MacFilterState.BLACKLIST_STATUS,
-                    entries = filtered
-                )
-            }
-        }
-
         val sb = StringBuilder()
         sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")
-        sb.append("<request><Ssids>")
-        for (ssid in updatedSsids) {
-            sb.append("<Ssid>")
-            sb.append("<${ssid.indexTagName}>${escapeXml(ssid.index)}</${ssid.indexTagName}>")
-            sb.append("<${ssid.statusTagName}>${ssid.status}</${ssid.statusTagName}>")
-            ssid.extraFields.forEach { (key, value) ->
-                sb.append("<$key>${escapeXml(value)}</$key>")
-            }
-            val writeNested = ssid.macSlotFormat == MacSlotFormat.INDEXED_LIST_EX ||
-                (currentState.ssidFilters.isEmpty() && useExNestedFormat)
-            if (writeNested) {
-                sb.append("<${ssid.macFiltersTagName}>")
-                ssid.entries.forEach { entry ->
-                    sb.append("<${ssid.macFilterItemTagName}>")
-                    sb.append("<${ssid.macValueTagName}>${escapeXml(entry.macAddress)}</${ssid.macValueTagName}>")
-                    sb.append("<${ssid.macHostTagName}>${escapeXml(entry.hostName)}</${ssid.macHostTagName}>")
-                    sb.append("</${ssid.macFilterItemTagName}>")
-                }
-                sb.append("</${ssid.macFiltersTagName}>")
-            } else {
-                ssid.entries.forEachIndexed { idx, entry ->
-                    sb.append("<WifiMacFilterMac$idx>${escapeXml(entry.macAddress)}</WifiMacFilterMac$idx>")
-                    sb.append("<wifihostname$idx>${escapeXml(entry.hostName)}</wifihostname$idx>")
-                }
-            }
-            sb.append("</Ssid>")
+        if (currentState.isFlatResponse) {
+            sb.append("<request>")
+        } else {
+            sb.append("<request><Ssids>")
         }
-        sb.append("</Ssids></request>")
+
+        for (ssid in currentState.ssidFilters) {
+            val shouldModify = targetSsidIndices == null || targetSsidIndices.contains(ssid.index)
+            val entries = ssid.entries.toMutableList()
+            if (shouldModify) {
+                if (block) {
+                    val existingIdx = entries.indexOfFirst {
+                        it.macAddress.equals(normalizedMac, ignoreCase = true)
+                    }
+                    if (existingIdx == -1) {
+                        entries.add(MacFilterEntry(normalizedMac, cleanHostName))
+                    } else if (entries[existingIdx].hostName.isBlank()) {
+                        entries[existingIdx] = MacFilterEntry(normalizedMac, cleanHostName)
+                    }
+                } else {
+                    entries.removeAll { it.macAddress.equals(normalizedMac, ignoreCase = true) }
+                }
+            }
+            if (!currentState.isFlatResponse) sb.append("<Ssid>")
+            appendSsidBodyPreservingOrder(sb, ssid, entries)
+            if (!currentState.isFlatResponse) sb.append("</Ssid>")
+        }
+
+        if (currentState.isFlatResponse) {
+            sb.append("</request>")
+        } else {
+            sb.append("</Ssids></request>")
+        }
         return sb.toString()
     }
 
@@ -856,11 +1130,16 @@ object HiLinkXmlParser {
     }
 
     private fun createParser(xml: String): XmlPullParser? {
+        if (DANGEROUS_XML_REGEX.containsMatchIn(xml)) return null
         return try {
             val factory = XmlPullParserFactory.newInstance().apply {
                 isNamespaceAware = false
+                runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+                runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
             }
             factory.newPullParser().apply {
+                runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+                runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#validation", false) }
                 setInput(StringReader(xml))
             }
         } catch (_: Exception) {

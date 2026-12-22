@@ -60,6 +60,7 @@ data class TrafficStats(
     val monthDownloadBytes: Long = 0L,
     val monthUploadBytes: Long = 0L,
     val monthDurationSeconds: Long = 0L,
+    val monthStartDate: String? = null,
     val hasMonthlyStats: Boolean = false,
     val currentConnectSeconds: Long = 0L,
     val downloadRateBps: Long = 0L,
@@ -73,7 +74,11 @@ data class DataPlanSettings(
     val renewalDay: Int = 1
 ) {
     val isConfigured: Boolean
-        get() = quotaGb != null && quotaGb > 0.0 && renewalDay in 1..31
+        get() = quotaGb != null && quotaGb.isFinite() && quotaGb > 0.0 && quotaGb <= MAX_QUOTA_GB && renewalDay in 1..31
+
+    companion object {
+        const val MAX_QUOTA_GB = 100_000.0
+    }
 }
 
 data class QuotaSummary(
@@ -82,6 +87,8 @@ data class QuotaSummary(
     val cycleStartLabel: String,
     val nextRenewalLabel: String,
     val hasCycleData: Boolean,
+    val isCycleMatchedToRenewalDay: Boolean = false,
+    val routerMonthStartLabel: String? = null,
     val consumedBytes: Long = 0L,
     val remainingBytes: Long = 0L,
     val overageBytes: Long = 0L,
@@ -93,8 +100,9 @@ data class ConnectedDevice(
     val hostName: String,
     val ipAddress: String,
     val band: WifiBand,
-    val associatedTimeSeconds: Long,
+    val associatedTimeSeconds: Long?,
     val interfaceType: String,
+    val associatedSsid: String? = null,
     val isCurrentDevice: Boolean = false,
     val isBlocked: Boolean = false,
     val downloadBytes: Long? = null,
@@ -139,7 +147,12 @@ data class SsidMacFilter(
     val macFiltersTagName: String = "macfilters",
     val macFilterItemTagName: String = "macfilter",
     val macValueTagName: String = "value",
-    val macHostTagName: String = "hostname"
+    val macHostTagName: String = "hostname",
+    val orderedFields: List<Pair<String, String>> = emptyList(),
+    val macSlotCount: Int = 0,
+    val macTagPrefix: String = "WifiMacFilterMac",
+    val hostTagPrefix: String = "wifihostname",
+    val ssidName: String? = null
 )
 
 enum class MacSlotFormat {
@@ -150,7 +163,10 @@ enum class MacSlotFormat {
 data class MacFilterState(
     val endpointUsed: String,
     val ssidFilters: List<SsidMacFilter>,
-    val usedFallbackEndpoint: Boolean = false
+    val usedFallbackEndpoint: Boolean = false,
+    val parseComplete: Boolean = true,
+    val parseError: String? = null,
+    val isFlatResponse: Boolean = false
 ) {
     fun allBlockedDevices(): List<BlockedDevice> {
         val byMac = linkedMapOf<String, Pair<String, MutableList<String>>>()

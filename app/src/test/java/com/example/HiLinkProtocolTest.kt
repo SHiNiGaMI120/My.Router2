@@ -3,11 +3,13 @@ package com.example
 import com.example.data.model.MacFilterEntry
 import com.example.data.model.MacFilterState
 import com.example.data.model.SsidMacFilter
+import com.example.data.model.WifiBand
 import com.example.data.network.HiLinkXmlParser
 import com.example.data.network.LocalNetworkHelper
 import com.example.data.network.ScramSha256
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,7 +51,7 @@ class HiLinkProtocolTest {
     }
 
     @Test
-    fun macFilterBuilder_preservesExistingBlockedEntriesAcrossBothBands() {
+    fun macFilterBuilder_preservesOriginalStatusAndExistingEntries() {
         val initial = MacFilterState(
             endpointUsed = "/api/wlan/multi-macfilter-settings",
             ssidFilters = listOf(
@@ -70,17 +72,20 @@ class HiLinkProtocolTest {
             currentState = initial,
             targetMac = "11:22:33:44:55:66",
             targetHostName = "GuestPC",
-            block = true
+            block = true,
+            targetSsidIndices = setOf("0")
         )
 
-        // Verify both old entries AND new entry exist, and WifiMacFilterStatus=2 is enforced on both SSIDs
-        assertTrue(blockedXml.contains("<WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+        // Original WifiMacFilterStatus must be preserved (SSID 0 stays 2, SSID 1 stays 0)
+        assertTrue(blockedXml.contains("<Index>0</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+        assertTrue(blockedXml.contains("<Index>1</Index><WifiMacFilterStatus>0</WifiMacFilterStatus>"))
         assertTrue(blockedXml.contains("AA:BB:CC:DD:EE:01"))
         assertTrue(blockedXml.contains("AA:BB:CC:DD:EE:02"))
         assertTrue(blockedXml.contains("11:22:33:44:55:66"))
         assertTrue(blockedXml.contains("GuestPC"))
         assertEquals(2, "<Index>".toRegex().findAll(blockedXml).count())
-        assertEquals(2, "<WifiMacFilterStatus>2</WifiMacFilterStatus>".toRegex().findAll(blockedXml).count())
+        assertEquals(1, "<WifiMacFilterStatus>2</WifiMacFilterStatus>".toRegex().findAll(blockedXml).count())
+        assertEquals(1, "<WifiMacFilterStatus>0</WifiMacFilterStatus>".toRegex().findAll(blockedXml).count())
     }
 
     @Test

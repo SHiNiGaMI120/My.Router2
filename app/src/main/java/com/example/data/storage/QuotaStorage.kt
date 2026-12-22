@@ -12,7 +12,7 @@ class QuotaStorage(context: Context) {
     fun save(settings: DataPlanSettings) {
         val editor = prefs.edit()
         val gb = settings.quotaGb
-        if (gb != null && gb > 0.0) {
+        if (gb != null && gb.isFinite() && gb > 0.0 && gb <= DataPlanSettings.MAX_QUOTA_GB) {
             editor.putString(KEY_QUOTA_GB, gb.toString())
         } else {
             editor.remove(KEY_QUOTA_GB)
@@ -22,7 +22,9 @@ class QuotaStorage(context: Context) {
     }
 
     fun load(): DataPlanSettings {
-        val quotaGb = prefs.getString(KEY_QUOTA_GB, null)?.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val quotaGb = prefs.getString(KEY_QUOTA_GB, null)
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it > 0.0 && it <= DataPlanSettings.MAX_QUOTA_GB }
         val renewalDay = prefs.getInt(KEY_RENEWAL_DAY, 1).coerceIn(1, 31)
         return DataPlanSettings(
             quotaGb = quotaGb,

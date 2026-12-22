@@ -2,8 +2,14 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.DataPlanSettings
+import com.example.data.model.MacSlotFormat
+import com.example.data.model.TrafficStats
 import com.example.data.network.HiLinkXmlParser
+import com.example.data.network.LocalNetworkHelper
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,20 +28,27 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `parseMonthStatistics sets monthly flag and bytes`() {
+  fun `parseMonthStatistics keeps monthly stats separate from session and cumulative stats`() {
     val xml = """
       <response>
         <CurrentMonthDownload>2147483648</CurrentMonthDownload>
         <CurrentMonthUpload>1073741824</CurrentMonthUpload>
         <MonthDuration>3600</MonthDuration>
+        <MonthLastClearTime>2026-12-15</MonthLastClearTime>
       </response>
     """.trimIndent()
     val stats = HiLinkXmlParser.parseMonthStatistics(xml)
     assertTrue(stats.isAvailable)
     assertTrue(stats.isMonthly)
-    assertEquals(2147483648L, stats.totalDownloadBytes)
-    assertEquals(1073741824L, stats.totalUploadBytes)
-    assertEquals(3600L, stats.currentConnectSeconds)
+    assertTrue(stats.hasMonthlyStats)
+    assertFalse(stats.hasSessionStats)
+    assertFalse(stats.hasCumulativeStats)
+    assertEquals(2147483648L, stats.monthDownloadBytes)
+    assertEquals(1073741824L, stats.monthUploadBytes)
+    assertEquals(3600L, stats.monthDurationSeconds)
+    assertEquals("2026-12-15", stats.monthStartDate)
+    assertEquals(0L, stats.totalDownloadBytes)
+    assertEquals(0L, stats.currentConnectSeconds)
   }
 
   @Test
@@ -47,11 +60,11 @@ class ExampleRobolectricTest {
       </response>
     """.trimIndent()
     val stats = HiLinkXmlParser.parseMonthStatistics(xml)
-    assertTrue(!stats.isAvailable)
+    assertFalse(stats.isAvailable)
   }
 
   @Test
-  fun `buildUpdatedMacFilterXml preserves empty ex macfilters format and extra fields across all ssids`() {
+  fun `buildUpdatedMacFilterXml preserves empty ex macfilters format status and extra fields`() {
     val readXml = """
       <response>
         <Ssids>
@@ -81,8 +94,9 @@ class ExampleRobolectricTest {
       endpointUsed = "/api/wlan/multi-macfilter-settings-ex",
       usedFallback = false
     )
+    assertTrue(state.parseComplete)
     assertEquals(2, state.ssidFilters.size)
-    assertEquals(com.example.data.model.MacSlotFormat.INDEXED_LIST_EX, state.ssidFilters[0].macSlotFormat)
+    assertEquals(MacSlotFormat.INDEXED_LIST_EX, state.ssidFilters[0].macSlotFormat)
     assertEquals("1", state.ssidFilters[0].extraFields["macfilterimmediatework"])
     assertEquals("0", state.ssidFilters[1].extraFields["macfilterimmediatework"])
 
@@ -91,16 +105,16 @@ class ExampleRobolectricTest {
       targetMac = "11:22:33:44:55:66",
       targetHostName = "Tablet",
       block = true,
-      useExNestedFormat = true
+      targetSsidIndices = setOf("0")
     )
 
     assertTrue(payload.contains("<macfilters><macfilter><value>11:22:33:44:55:66</value><hostname>Tablet</hostname></macfilter></macfilters>"))
     assertTrue(payload.contains("<macfilterimmediatework>1</macfilterimmediatework>"))
     assertTrue(payload.contains("<macfilterimmediatework>0</macfilterimmediatework>"))
     assertTrue(payload.contains("<value>AA:BB:CC:DD:EE:01</value><hostname>ExistingPhone</hostname>"))
-    assertTrue(payload.contains("<Index>0</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+    assertTrue(payload.contains("<Index>0</Index><WifiMacFilterStatus>0</WifiMacFilterStatus>"))
     assertTrue(payload.contains("<Index>1</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
-    assertTrue(!payload.contains("WifiMacFilterMac0"))
+    assertFalse(payload.contains("WifiMacFilterMac0"))
   }
 
   @Test
@@ -126,27 +140,36 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `computeQuotaSummary calculates remaining when cycle data exists and marks unavailable otherwise`() {
-    val plan = com.example.data.model.DataPlanSettings(quotaGb = 100.0, renewalDay = 15)
-    val noCycle = com.example.data.model.TrafficStats(
+  fun `computeQuotaSummary checks cycle match and rejects invalid or huge quota`() {
+    assertNull(LocalNetworkHelper.computeQuotaSummary(DataPlanSettings(quotaGb = Double.NaN, renewalDay = 15), TrafficStats(hasMonthlyStats = true, isAvailable = true)))
+    assertNull(LocalNetworkHelper.computeQuotaSummary(DataPlanSettings(quotaGb = Double.POSITIVE_INFINITY, renewalDay = 15), TrafficStats(hasMonthlyStats = true, isAvailable = true)))
+    assertNull(LocalNetworkHelper.computeQuotaSummary(DataPlanSettings(quotaGb = 999_999.0, renewalDay = 15), TrafficStats(hasMonthlyStats = true, isAvailable = true)))
+
+    val plan = DataPlanSettings(quotaGb = 100.0, renewalDay = 15)
+    val noCycle = TrafficStats(
       currentDownloadBytes = 1_000_000L,
       hasSessionStats = true,
       hasMonthlyStats = false,
       isAvailable = true
     )
-    val missingSummary = com.example.data.network.LocalNetworkHelper.computeQuotaSummary(plan, noCycle)
+    val missingSummary = LocalNetworkHelper.computeQuotaSummary(plan, noCycle)
     assertTrue(missingSummary != null && !missingSummary.hasCycleData)
 
     val gib = 1024L * 1024L * 1024L
-    val withCycle = com.example.data.model.TrafficStats(
+    val unmatchedCycle = TrafficStats(
       monthDownloadBytes = 40L * gib,
       monthUploadBytes = 10L * gib,
+      monthStartDate = "2026-12-01",
       hasMonthlyStats = true,
       isMonthly = true,
       isAvailable = true
     )
-    val okSummary = com.example.data.network.LocalNetworkHelper.computeQuotaSummary(plan, withCycle)
-    assertTrue(okSummary != null && okSummary.hasCycleData)
+    val unmatchedSummary = LocalNetworkHelper.computeQuotaSummary(plan, unmatchedCycle)
+    assertTrue(unmatchedSummary != null && unmatchedSummary.hasCycleData && !unmatchedSummary.isCycleMatchedToRenewalDay)
+
+    val matchedCycle = unmatchedCycle.copy(monthStartDate = "2026-12-15")
+    val okSummary = LocalNetworkHelper.computeQuotaSummary(plan, matchedCycle)
+    assertTrue(okSummary != null && okSummary.hasCycleData && okSummary.isCycleMatchedToRenewalDay)
     assertEquals(50L * gib, okSummary!!.consumedBytes)
     assertEquals(50L * gib, okSummary.remainingBytes)
     assertEquals(0L, okSummary.overageBytes)
@@ -181,8 +204,108 @@ class ExampleRobolectricTest {
     assertTrue(withStats.hasTrafficData)
     assertEquals(10485760L, withStats.downloadBytes)
     assertEquals(2097152L, withStats.uploadBytes)
-    assertTrue(!noStats.hasTrafficData)
-    assertEquals(null, noStats.downloadBytes)
-    assertEquals(null, noStats.uploadBytes)
+    assertFalse(noStats.hasTrafficData)
+    assertNull(noStats.downloadBytes)
+    assertNull(noStats.uploadBytes)
+    assertNull(noStats.associatedTimeSeconds)
+  }
+
+  @Test
+  fun `macFilterBuilder rejects incomplete XML and preserves field order and empty slots`() {
+    val broken = "<response><Ssids><Ssid><Index>0</Index><WifiMacFilterStatus>2"
+    val brokenState = HiLinkXmlParser.parseMacFilterState(
+      xml = broken,
+      endpointUsed = "/api/wlan/multi-macfilter-settings-ex",
+      usedFallback = false
+    )
+    assertFalse(brokenState.parseComplete)
+    assertTrue(!brokenState.parseError.isNullOrBlank())
+
+    val legacySlotsXml = """
+      <response>
+        <Ssids>
+          <Ssid>
+            <Index>0</Index>
+            <CustomFirst>keep</CustomFirst>
+            <WifiMacFilterStatus>2</WifiMacFilterStatus>
+            <WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0>
+            <WifiMacFilterMac1></WifiMacFilterMac1>
+            <WifiMacFilterMac2></WifiMacFilterMac2>
+            <wifihostname0>Existing</wifihostname0>
+            <wifihostname1></wifihostname1>
+            <wifihostname2></wifihostname2>
+            <CustomLast>stay</CustomLast>
+          </Ssid>
+        </Ssids>
+      </response>
+    """.trimIndent()
+    val state = HiLinkXmlParser.parseMacFilterState(
+      xml = legacySlotsXml,
+      endpointUsed = "/api/wlan/multi-macfilter-settings",
+      usedFallback = true
+    )
+    assertTrue(state.parseComplete)
+    val payload = HiLinkXmlParser.buildUpdatedMacFilterXmlForSingleSsid(
+      ssid = state.ssidFilters.first(),
+      isFlatResponse = state.isFlatResponse,
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "NewPhone",
+      block = true
+    )
+
+    val idxCustomFirst = payload.indexOf("<CustomFirst>keep</CustomFirst>")
+    val idxStatus = payload.indexOf("<WifiMacFilterStatus>2</WifiMacFilterStatus>")
+    val idxMac0 = payload.indexOf("<WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0>")
+    val idxMac1 = payload.indexOf("<WifiMacFilterMac1>11:22:33:44:55:66</WifiMacFilterMac1>")
+    val idxMac2Empty = payload.indexOf("<WifiMacFilterMac2></WifiMacFilterMac2>")
+    val idxCustomLast = payload.indexOf("<CustomLast>stay</CustomLast>")
+
+    assertTrue(idxCustomFirst in 0 until idxStatus)
+    assertTrue(idxStatus < idxMac0)
+    assertTrue(idxMac0 < idxMac1)
+    assertTrue(idxMac1 < idxMac2Empty)
+    assertTrue(idxMac2Empty < idxCustomLast)
+  }
+
+  @Test
+  fun `xmlParser rejects DOCTYPE and ENTITY declarations`() {
+    val withDoctype = """<!DOCTYPE foo [<!ENTITY xxe "bad">]><response><CurrentDownload>100</CurrentDownload></response>"""
+    assertTrue(HiLinkXmlParser.parseFlatMap(withDoctype).isEmpty())
+    assertTrue(HiLinkXmlParser.parseFlatMapAll(withDoctype).isEmpty())
+    assertFalse(HiLinkXmlParser.parseMacFilterState(withDoctype, "/api/test", false).parseComplete)
+  }
+
+  @Test
+  fun `parseFlatMap is case insensitive and parseFlatMapAll keeps duplicates`() {
+    val xml = "<response><Item>first</Item><ITEM>second</ITEM><Empty></Empty></response>"
+    val flat = HiLinkXmlParser.parseFlatMap(xml)
+    assertEquals("first", flat["item"])
+    assertEquals("first", flat["ITEM"])
+    assertEquals("first", flat["Item"])
+
+    val all = HiLinkXmlParser.parseFlatMapAll(xml)
+    assertEquals(listOf("first", "second"), all["item"])
+  }
+
+  @Test
+  fun `parseConnectedDevices does not guess band or LeaseTime duration`() {
+    val xml = """
+      <response>
+        <Hosts>
+          <Host>
+            <MacAddress>AA:BB:CC:DD:EE:99</MacAddress>
+            <HostName>UnknownDevice</HostName>
+            <IpAddress>192.168.1.50</IpAddress>
+            <InterfaceType>Wireless</InterfaceType>
+            <Layer2Interface>ssid0</Layer2Interface>
+            <LeaseTime>86400</LeaseTime>
+          </Host>
+        </Hosts>
+      </response>
+    """.trimIndent()
+    val devices = HiLinkXmlParser.parseConnectedDevices(xml, null, emptySet())
+    assertEquals(1, devices.size)
+    assertEquals(com.example.data.model.WifiBand.UNKNOWN, devices[0].band)
+    assertNull(devices[0].associatedTimeSeconds)
   }
 }

@@ -604,6 +604,59 @@ fun DashboardScreen(
                                     modifier = Modifier.padding(12.dp)
                                 )
                             }
+                        } else if (!quotaSummary.isCycleMatchedToRenewalDay) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.quota_router_month_note),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OrangeBright
+                                    )
+                                    if (!quotaSummary.routerMonthStartLabel.isNullOrBlank()) {
+                                        Text(
+                                            text = "بداية شهر الراوتر: ${quotaSummary.routerMonthStartLabel}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.section_traffic_monthly),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LtrMonoText(
+                                        text = LocalNetworkHelper.formatBytes(quotaSummary.consumedBytes),
+                                        color = OrangeBright,
+                                        fontSize = 13
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = stringResource(R.string.label_remaining),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.duration_unavailable),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         } else {
                             val clampedProgress = (quotaSummary.usedPercent / 100.0).toFloat().coerceIn(0f, 1f)
                             val barColor = when {

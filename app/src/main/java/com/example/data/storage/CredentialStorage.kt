@@ -40,7 +40,7 @@ class CredentialStorage(context: Context) {
         prefs.edit()
             .putString(KEY_HOST, credentials.host.trim())
             .putString(KEY_USERNAME, credentials.username.trim())
-            .putString(KEY_PASSWORD, credentials.password.trim())
+            .putString(KEY_PASSWORD, credentials.password)
             .apply()
     }
 

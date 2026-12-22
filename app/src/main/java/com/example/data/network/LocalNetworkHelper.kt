@@ -104,9 +104,15 @@ class LocalNetworkHelper(context: Context) {
             nowMillis: Long = System.currentTimeMillis()
         ): com.example.data.model.QuotaSummary? {
             val quotaGb = plan.quotaGb ?: return null
-            if (!plan.isConfigured || quotaGb <= 0.0) return null
+            if (!plan.isConfigured || !quotaGb.isFinite() || quotaGb <= 0.0 ||
+                quotaGb > com.example.data.model.DataPlanSettings.MAX_QUOTA_GB
+            ) return null
 
-            val quotaBytes = (quotaGb * 1024.0 * 1024.0 * 1024.0).toLong().coerceAtLeast(1L)
+            val quotaBytesDouble = quotaGb * 1024.0 * 1024.0 * 1024.0
+            if (!quotaBytesDouble.isFinite() || quotaBytesDouble <= 0.0 || quotaBytesDouble >= Long.MAX_VALUE.toDouble()) {
+                return null
+            }
+            val quotaBytes = quotaBytesDouble.toLong().coerceAtLeast(1L)
             val renewalDay = plan.renewalDay.coerceIn(1, 31)
 
             val now = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
@@ -150,6 +156,10 @@ class LocalNetworkHelper(context: Context) {
                 )
             }
 
+            // Only treat remaining balance as confirmed if router reports a cycle start day matching renewalDay
+            val routerStartDay = extractDayOfMonth(traffic.monthStartDate)
+            val cycleMatched = routerStartDay != null && routerStartDay == start.get(java.util.Calendar.DAY_OF_MONTH)
+
             val consumed = (traffic.monthDownloadBytes + traffic.monthUploadBytes).coerceAtLeast(0L)
             val remaining = (quotaBytes - consumed).coerceAtLeast(0L)
             val overage = (consumed - quotaBytes).coerceAtLeast(0L)
@@ -161,11 +171,22 @@ class LocalNetworkHelper(context: Context) {
                 cycleStartLabel = startLabel,
                 nextRenewalLabel = nextLabel,
                 hasCycleData = true,
+                isCycleMatchedToRenewalDay = cycleMatched,
+                routerMonthStartLabel = traffic.monthStartDate?.takeIf { it.isNotBlank() },
                 consumedBytes = consumed,
                 remainingBytes = remaining,
                 overageBytes = overage,
                 usedPercent = percent
             )
+        }
+
+        private fun extractDayOfMonth(rawDate: String?): Int? {
+            if (rawDate.isNullOrBlank()) return null
+            val match = Regex("""^\s*\d{4}[-/](\d{1,2})[-/](\d{1,2})""").find(rawDate)
+            if (match != null) {
+                return match.groupValues[2].toIntOrNull()?.takeIf { it in 1..31 }
+            }
+            return null
         }
     }
 }

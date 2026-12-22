@@ -117,8 +117,10 @@
     <string name="label_cycle_range">دورة التجديد</string>
     <string name="quota_cycle_unavailable_note">حساب الباقي يحتاج بيانات الدورة من الراوتر. لم يُرجع الراوتر استهلاك الدورة الحالية، لذلك يُعرض استهلاك الجلسة فقط.</string>
     <string name="quota_not_configured_note">أضف حجم الباقة ويوم التجديد من الإعدادات لمتابعة المتبقي ونسبة الاستهلاك.</string>
-    <string name="quota_error_invalid_gb">أدخل حجم باقة صحيحًا أكبر من 0.</string>
+    <string name="quota_error_invalid_gb">أدخل حجم باقة صحيحًا بين 0.1 و100000 جيجا.</string>
     <string name="quota_error_invalid_day">أدخل يوم تجديد بين 1 و31.</string>
+    <string name="quota_router_month_note">استهلاك شهر الراوتر (بداية الدورة في الراوتر قد لا تطابق يوم التجديد المحدد، لذلك لا يُعد الباقي رقمًا مؤكدًا لدورتك).</string>
+    <string name="duration_unavailable">غير متاح</string>
     <string name="msg_plan_saved">تم حفظ إعدادات الباقة بنجاح.</string>
     <string name="msg_plan_cleared">تم مسح إعدادات الباقة.</string>
     <string name="label_device_traffic">الاستهلاك</string>
