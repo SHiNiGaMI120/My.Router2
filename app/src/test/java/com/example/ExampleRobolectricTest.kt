@@ -416,6 +416,8 @@ class ExampleRobolectricTest {
   fun `extractSanitizedMacFilterStructure shows tags order index and status without MACs or names`() {
     val xml = """
       <response>
+        <wifimacfilterstatus>2</wifimacfilterstatus>
+        <enable>1</enable>
         <Ssids>
           <Ssid>
             <Index>0</Index>
@@ -438,6 +440,8 @@ class ExampleRobolectricTest {
     """.trimIndent()
 
     val outline = HiLinkXmlParser.extractSanitizedMacFilterStructure(xml)
+    assertTrue(outline.contains("<wifimacfilterstatus>2</wifimacfilterstatus>"))
+    assertTrue(outline.contains("<enable>1</enable>"))
     assertTrue(outline.contains("<Index>0</Index>"))
     assertTrue(outline.contains("<WifiMacFilterStatus>2</WifiMacFilterStatus>"))
     assertTrue(outline.contains("<Index>1</Index>"))

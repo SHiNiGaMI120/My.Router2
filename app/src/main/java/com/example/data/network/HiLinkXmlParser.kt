@@ -1316,7 +1316,7 @@ object HiLinkXmlParser {
     /**
      * Produces a sanitized structural outline of the MAC filter XML showing:
      * - Exact tag names, nesting, and order.
-     * - Values ONLY for <Index> and <WifiMacFilterStatus>.
+     * - Values ONLY for <Index>, <WifiMacFilterStatus>, and <enable>.
      * - No MAC addresses, hostnames, or other leaf values (non-empty values replaced with ***).
      */
     fun extractSanitizedMacFilterStructure(xml: String): String {
@@ -1373,7 +1373,8 @@ object HiLinkXmlParser {
                         } else {
                             val rawText = textBuffer.toString().trim()
                             val keepValue = name.equals("Index", ignoreCase = true) ||
-                                name.equals("WifiMacFilterStatus", ignoreCase = true)
+                                name.equals("WifiMacFilterStatus", ignoreCase = true) ||
+                                name.equals("enable", ignoreCase = true)
                             val safeValue = when {
                                 keepValue -> rawText
                                 rawText.isEmpty() -> ""
