@@ -21,17 +21,20 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Accept Android SDK licenses and install required components
         shell: bash
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platform-tools"
-          TARGET_PLATFORM=$(sdkmanager --list 2>/dev/null | grep -oE 'platforms;android-37(\.[0-9]+)?' | head -n 1 || true)
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platform-tools"
+          AVAILABLE_PLATFORMS=$("$SDKMANAGER" --list 2>/dev/null | grep -oE 'platforms;android-[0-9]+(\.[0-9]+)?' | sort -uV || true)
+          TARGET_PLATFORM=$(echo "$AVAILABLE_PLATFORMS" | grep -E '^platforms;android-37(\.[0-9]+)?$' | tail -n 1 || true)
+          if [ -z "$TARGET_PLATFORM" ]; then
+            TARGET_PLATFORM=$(echo "$AVAILABLE_PLATFORMS" | tail -n 1 || true)
+          fi
           if [ -n "$TARGET_PLATFORM" ]; then
-            sdkmanager "$TARGET_PLATFORM"
+            echo "Installing $TARGET_PLATFORM"
+            "$SDKMANAGER" "$TARGET_PLATFORM"
           fi
 
       - name: Set up Gradle
