@@ -1,0 +1,494 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.BlockedDevice
+import com.example.data.model.ConnectedDevice
+import com.example.data.model.DashboardSnapshot
+import com.example.data.model.RouterCredentials
+import com.example.data.model.RouterErrorType
+import com.example.data.model.RouterException
+import com.example.data.model.WifiBand
+import com.example.data.network.HiLinkClient
+import com.example.data.network.LocalNetworkHelper
+import com.example.data.storage.CredentialStorage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+enum class AppTab {
+    DASHBOARD,
+    DEVICES,
+    BLOCKED
+}
+
+enum class BandFilter {
+    ALL,
+    BAND_24,
+    BAND_5,
+    ETHERNET
+}
+
+sealed interface PendingConfirmAction {
+    data class BlockDevice(val device: ConnectedDevice) : PendingConfirmAction
+    data class UnblockConnectedDevice(val device: ConnectedDevice) : PendingConfirmAction
+    data class UnblockBlockedDevice(val device: BlockedDevice) : PendingConfirmAction
+    data object DeleteSavedCredentials : PendingConfirmAction
+    data object RebootRouter : PendingConfirmAction
+}
+
+data class FeedbackBanner(
+    val message: String,
+    val isError: Boolean = false
+)
+
+data class RouterUiState(
+    val isAuthenticated: Boolean = false,
+    val activeTab: AppTab = AppTab.DASHBOARD,
+    // Login form fields (never hardcoded with real passwords!)
+    val hostInput: String = CredentialStorage.DEFAULT_HOST,
+    val usernameInput: String = "",
+    val passwordInput: String = "",
+    val hasSavedCredentials: Boolean = false,
+    val isLoggingIn: Boolean = false,
+    val loginError: String? = null,
+    // Live router data
+    val snapshot: DashboardSnapshot = DashboardSnapshot(),
+    val isRefreshing: Boolean = false,
+    val isPerformingAction: Boolean = false,
+    val isRebooting: Boolean = false,
+    val activeActionMac: String? = null,
+    val refreshError: String? = null,
+    val autoRefreshCountdownSec: Int = 10,
+    // Search & filter
+    val searchQuery: String = "",
+    val bandFilter: BandFilter = BandFilter.ALL,
+    // Dialogs & feedback
+    val pendingConfirm: PendingConfirmAction? = null,
+    val feedbackBanner: FeedbackBanner? = null
+) {
+    val filteredConnectedDevices: List<ConnectedDevice>
+        get() {
+            val q = searchQuery.trim().lowercase()
+            return snapshot.connectedDevices.filter { device ->
+                val matchesBand = when (bandFilter) {
+                    BandFilter.ALL -> true
+                    BandFilter.BAND_24 -> device.band == WifiBand.BAND_24_GHZ
+                    BandFilter.BAND_5 -> device.band == WifiBand.BAND_5_GHZ
+                    BandFilter.ETHERNET -> device.band == WifiBand.ETHERNET
+                }
+                val matchesQuery = q.isEmpty() ||
+                    device.displayName.lowercase().contains(q) ||
+                    device.ipAddress.lowercase().contains(q) ||
+                    device.macAddress.lowercase().contains(q)
+                matchesBand && matchesQuery
+            }
+        }
+}
+
+class RouterViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val storage = CredentialStorage(application)
+    private val localNetworkHelper = LocalNetworkHelper(application)
+    private val client = HiLinkClient(localNetworkHelper)
+
+    private val _uiState = MutableStateFlow(RouterUiState())
+    val uiState: StateFlow<RouterUiState> = _uiState.asStateFlow()
+
+    private var autoRefreshJob: Job? = null
+    private var feedbackClearJob: Job? = null
+    private var isForegroundActive = false
+
+    init {
+        val saved = storage.load()
+        if (saved != null) {
+            _uiState.update {
+                it.copy(
+                    hostInput = saved.host,
+                    usernameInput = saved.username,
+                    passwordInput = saved.password,
+                    hasSavedCredentials = true
+                )
+            }
+        }
+    }
+
+    fun onHostChanged(value: String) {
+        _uiState.update { it.copy(hostInput = value, loginError = null) }
+    }
+
+    fun onUsernameChanged(value: String) {
+        _uiState.update { it.copy(usernameInput = value, loginError = null) }
+    }
+
+    fun onPasswordChanged(value: String) {
+        _uiState.update { it.copy(passwordInput = value, loginError = null) }
+    }
+
+    fun selectTab(tab: AppTab) {
+        _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun onSearchQueryChanged(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun onBandFilterChanged(filter: BandFilter) {
+        _uiState.update { it.copy(bandFilter = filter) }
+    }
+
+    fun requestConfirmAction(action: PendingConfirmAction) {
+        _uiState.update { it.copy(pendingConfirm = action) }
+    }
+
+    fun dismissConfirmAction() {
+        _uiState.update { it.copy(pendingConfirm = null) }
+    }
+
+    fun dismissBanner() {
+        feedbackClearJob?.cancel()
+        _uiState.update { it.copy(feedbackBanner = null) }
+    }
+
+    private fun showBanner(message: String, isError: Boolean = false) {
+        feedbackClearJob?.cancel()
+        _uiState.update { it.copy(feedbackBanner = FeedbackBanner(message, isError)) }
+        feedbackClearJob = viewModelScope.launch {
+            delay(4500)
+            _uiState.update { state ->
+                if (state.feedbackBanner?.message == message) state.copy(feedbackBanner = null)
+                else state
+            }
+        }
+    }
+
+    fun connectAndLogin() {
+        val state = _uiState.value
+        val host = LocalNetworkHelper.normalizeHost(state.hostInput)
+        val user = state.usernameInput.trim()
+        val pass = state.passwordInput
+
+        if (host.isBlank()) {
+            _uiState.update { it.copy(loginError = "يرجى إدخال عنوان الراوتر المحلي (مثل 192.168.1.1).") }
+            return
+        }
+        if (!LocalNetworkHelper.isAllowedLocalHost(host)) {
+            _uiState.update { it.copy(loginError = "يُسمح فقط بعناوين الشبكة المحلية الخاصة (مثل 192.168.1.1).") }
+            return
+        }
+        if (user.isBlank() || pass.isEmpty()) {
+            _uiState.update { it.copy(loginError = "يرجى إدخال اسم المستخدم وكلمة المرور.") }
+            return
+        }
+
+        val credentials = RouterCredentials(host = host, username = user, password = pass)
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoggingIn = true, loginError = null) }
+            try {
+                client.login(credentials)
+                storage.save(credentials)
+                val snapshot = client.fetchDashboardSnapshot()
+                _uiState.update {
+                    it.copy(
+                        isLoggingIn = false,
+                        isAuthenticated = true,
+                        hasSavedCredentials = true,
+                        hostInput = host,
+                        snapshot = snapshot,
+                        refreshError = null,
+                        autoRefreshCountdownSec = AUTO_REFRESH_SECONDS,
+                        activeTab = AppTab.DASHBOARD
+                    )
+                }
+                startAutoRefreshIfNeeded()
+                showBanner("تم الاتصال بالراوتر بنجاح.")
+            } catch (e: RouterException) {
+                _uiState.update {
+                    it.copy(
+                        isLoggingIn = false,
+                        isAuthenticated = false,
+                        loginError = e.message
+                    )
+                }
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isLoggingIn = false,
+                        isAuthenticated = false,
+                        loginError = "تعذّر الاتصال بالراوتر. تحقق من اتصال الواي فاي والعنوان."
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmDeleteSavedCredentials() {
+        storage.clear()
+        client.clearSession()
+        stopAutoRefresh()
+        _uiState.update {
+            it.copy(
+                pendingConfirm = null,
+                hostInput = CredentialStorage.DEFAULT_HOST,
+                usernameInput = "",
+                passwordInput = "",
+                hasSavedCredentials = false,
+                loginError = null,
+                isAuthenticated = false,
+                snapshot = DashboardSnapshot()
+            )
+        }
+        showBanner("تم حذف البيانات المحفوظة بنجاح.")
+    }
+
+    fun logout() {
+        stopAutoRefresh()
+        viewModelScope.launch {
+            client.logout()
+            _uiState.update {
+                it.copy(
+                    isAuthenticated = false,
+                    refreshError = null,
+                    snapshot = DashboardSnapshot(),
+                    activeTab = AppTab.DASHBOARD,
+                    pendingConfirm = null
+                )
+            }
+        }
+    }
+
+    fun refreshNow() {
+        val state = _uiState.value
+        if (!state.isAuthenticated || state.isRefreshing || state.isPerformingAction || state.isRebooting) return
+        viewModelScope.launch {
+            performRefresh()
+        }
+    }
+
+    private suspend fun performRefresh() {
+        _uiState.update { it.copy(isRefreshing = true) }
+        try {
+            val snapshot = client.fetchDashboardSnapshot()
+            _uiState.update {
+                it.copy(
+                    snapshot = snapshot,
+                    isRefreshing = false,
+                    refreshError = null,
+                    autoRefreshCountdownSec = AUTO_REFRESH_SECONDS
+                )
+            }
+        } catch (e: RouterException) {
+            if (e.type == RouterErrorType.INVALID_CREDENTIALS || e.type == RouterErrorType.TOO_MANY_ATTEMPTS) {
+                stopAutoRefresh()
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        isAuthenticated = false,
+                        loginError = e.message
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        refreshError = e.message,
+                        autoRefreshCountdownSec = AUTO_REFRESH_SECONDS
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            _uiState.update {
+                it.copy(
+                    isRefreshing = false,
+                    refreshError = "تعذّر تحديث البيانات من الراوتر.",
+                    autoRefreshCountdownSec = AUTO_REFRESH_SECONDS
+                )
+            }
+        }
+    }
+
+    fun executePendingConfirmAction() {
+        val action = _uiState.value.pendingConfirm ?: return
+        when (action) {
+            is PendingConfirmAction.DeleteSavedCredentials -> {
+                confirmDeleteSavedCredentials()
+            }
+            is PendingConfirmAction.BlockDevice -> {
+                if (action.device.isCurrentDevice) {
+                    _uiState.update { it.copy(pendingConfirm = null) }
+                    showBanner("لا يمكن حظر جهازك الحالي لتجنب فقدان الاتصال بالراوتر.", isError = true)
+                    return
+                }
+                _uiState.update { it.copy(pendingConfirm = null) }
+                updateBlockStatus(
+                    macAddress = action.device.macAddress,
+                    hostName = action.device.displayName,
+                    block = true
+                )
+            }
+            is PendingConfirmAction.UnblockConnectedDevice -> {
+                _uiState.update { it.copy(pendingConfirm = null) }
+                updateBlockStatus(
+                    macAddress = action.device.macAddress,
+                    hostName = action.device.displayName,
+                    block = false
+                )
+            }
+            is PendingConfirmAction.UnblockBlockedDevice -> {
+                _uiState.update { it.copy(pendingConfirm = null) }
+                updateBlockStatus(
+                    macAddress = action.device.macAddress,
+                    hostName = action.device.displayName,
+                    block = false
+                )
+            }
+            PendingConfirmAction.RebootRouter -> {
+                _uiState.update { it.copy(pendingConfirm = null) }
+                performRouterReboot()
+            }
+        }
+    }
+
+    private fun performRouterReboot() {
+        if (_uiState.value.isRebooting) return
+        stopAutoRefresh()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRebooting = true,
+                    refreshError = null
+                )
+            }
+            try {
+                client.rebootRouter()
+                _uiState.update {
+                    it.copy(
+                        isRebooting = false,
+                        isAuthenticated = false,
+                        snapshot = DashboardSnapshot(),
+                        activeTab = AppTab.DASHBOARD,
+                        loginError = null
+                    )
+                }
+                showBanner(
+                    "تم إرسال أمر إعادة التشغيل بنجاح. قد يستغرق عودة الاتصال دقيقة إلى دقيقتين.",
+                    isError = false
+                )
+            } catch (e: RouterException) {
+                _uiState.update { it.copy(isRebooting = false) }
+                if (e.type == RouterErrorType.SESSION_EXPIRED || e.type == RouterErrorType.UNAUTHORIZED) {
+                    _uiState.update {
+                        it.copy(
+                            isAuthenticated = false,
+                            loginError = e.message
+                        )
+                    }
+                } else {
+                    startAutoRefreshIfNeeded()
+                }
+                showBanner(e.message, isError = true)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isRebooting = false) }
+                startAutoRefreshIfNeeded()
+                showBanner("تعذّر إعادة تشغيل الراوتر. تحقق من الاتصال وحاول مجددًا.", isError = true)
+            }
+        }
+    }
+
+    private fun updateBlockStatus(macAddress: String, hostName: String, block: Boolean) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPerformingAction = true,
+                    activeActionMac = macAddress.uppercase()
+                )
+            }
+            try {
+                val updatedSnapshot = client.setDeviceBlocked(
+                    macAddress = macAddress,
+                    hostName = hostName,
+                    block = block
+                )
+                _uiState.update {
+                    it.copy(
+                        snapshot = updatedSnapshot,
+                        isPerformingAction = false,
+                        activeActionMac = null,
+                        refreshError = null,
+                        autoRefreshCountdownSec = AUTO_REFRESH_SECONDS
+                    )
+                }
+                val msg = if (block) {
+                    "تم حظر «$hostName» بنجاح وتحديث القائمة."
+                } else {
+                    "تم فك حظر «$hostName» بنجاح وتحديث القائمة."
+                }
+                showBanner(msg, isError = false)
+            } catch (e: RouterException) {
+                _uiState.update {
+                    it.copy(
+                        isPerformingAction = false,
+                        activeActionMac = null
+                    )
+                }
+                showBanner(e.message, isError = true)
+            } catch (_: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPerformingAction = false,
+                        activeActionMac = null
+                    )
+                }
+                showBanner("تعذّر تنفيذ العملية. تحقق من الاتصال وحاول مجددًا.", isError = true)
+            }
+        }
+    }
+
+    fun setForegroundActive(active: Boolean) {
+        isForegroundActive = active
+        if (active) {
+            startAutoRefreshIfNeeded()
+        } else {
+            stopAutoRefresh()
+        }
+    }
+
+    private fun startAutoRefreshIfNeeded() {
+        if (!isForegroundActive || !_uiState.value.isAuthenticated) return
+        if (autoRefreshJob?.isActive == true) return
+        autoRefreshJob = viewModelScope.launch {
+            while (isActive && isForegroundActive && _uiState.value.isAuthenticated) {
+                for (sec in AUTO_REFRESH_SECONDS downTo 1) {
+                    if (!isActive || !isForegroundActive || !_uiState.value.isAuthenticated) return@launch
+                    _uiState.update { it.copy(autoRefreshCountdownSec = sec) }
+                    delay(1_000)
+                }
+                if (!_uiState.value.isRefreshing && !_uiState.value.isPerformingAction && !_uiState.value.isRebooting) {
+                    performRefresh()
+                }
+            }
+        }
+    }
+
+    private fun stopAutoRefresh() {
+        autoRefreshJob?.cancel()
+        autoRefreshJob = null
+    }
+
+    override fun onCleared() {
+        stopAutoRefresh()
+        feedbackClearJob?.cancel()
+        super.onCleared()
+    }
+
+    companion object {
+        private const val AUTO_REFRESH_SECONDS = 10
+    }
+}

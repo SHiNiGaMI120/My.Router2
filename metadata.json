@@ -1,0 +1,6 @@
+{
+  "name": "راوتري Flybox",
+  "description": "تطبيق عربي محلي للتحكم في راوتر Orange Flybox Home 5G موديل BROVI H153-381 ومراقبة الإشارة وإدارة الأجهزة وحظر MAC عبر الشبكة المحلية فقط.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

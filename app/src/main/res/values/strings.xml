@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">راوتري Flybox</string>
+    <string name="app_subtitle">تحكم محلي في راوتر Orange Flybox 5G • BROVI H153-381</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_devices">الأجهزة</string>
+    <string name="nav_blocked">المحظورة</string>
+
+    <!-- Login -->
+    <string name="login_title">الاتصال بالراوتر</string>
+    <string name="login_privacy_note">تُحفظ بياناتك مشفرة على جهازك فقط ولا تُرسل لأي خادم خارجي أبدًا.</string>
+    <string name="label_router_address">عنوان الراوتر (IP المحلي)</string>
+    <string name="hint_router_address">192.168.1.1</string>
+    <string name="label_username">اسم المستخدم</string>
+    <string name="hint_username">admin</string>
+    <string name="label_password">كلمة المرور</string>
+    <string name="action_connect">اتصال</string>
+    <string name="action_connecting">جارٍ الاتصال…</string>
+    <string name="action_delete_saved">حذف البيانات المحفوظة</string>
+    <string name="action_logout">خروج</string>
+    <string name="dialog_delete_title">حذف البيانات المحفوظة؟</string>
+    <string name="dialog_delete_message">سيتم مسح عنوان الراوتر واسم المستخدم وكلمة المرور المشفرة من هذا الجهاز نهائيًا.</string>
+    <string name="action_confirm_delete">حذف</string>
+    <string name="action_cancel">إلغاء</string>
+    <string name="msg_credentials_deleted">تم حذف البيانات المحفوظة بنجاح.</string>
+    <string name="cd_toggle_password">إظهار أو إخفاء كلمة المرور</string>
+    <string name="cd_app_logo">شعار راوتري Flybox</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_title">راوتري Flybox</string>
+    <string name="section_connection_status">حالة الاتصال</string>
+    <string name="label_network_type">نوع الشبكة</string>
+    <string name="label_signal_strength">قوة الإشارة</string>
+    <string name="label_operator">الشبكة</string>
+    <string name="label_connected_devices">الأجهزة المتصلة</string>
+    <string name="label_blocked_devices">الأجهزة المحظورة</string>
+    <string name="section_traffic">استهلاك البيانات</string>
+    <string name="label_download">التحميل</string>
+    <string name="label_upload">الرفع</string>
+    <string name="label_total">الإجمالي</string>
+    <string name="label_session_time">مدة الجلسة</string>
+    <string name="traffic_unavailable">إحصائيات الاستهلاك غير متوفرة من هذا الإصدار.</string>
+    <string name="action_refresh">تحديث</string>
+    <string name="action_view_devices">عرض الأجهزة</string>
+    <string name="action_view_blocked">إدارة المحظورة</string>
+    <string name="auto_refresh_label">تحديث تلقائي كل 10 ثوانٍ</string>
+    <string name="status_connected">متصل</string>
+    <string name="status_disconnected">غير متصل</string>
+    <string name="status_connecting">جارٍ الاتصال</string>
+
+    <!-- Devices -->
+    <string name="devices_title">الأجهزة المتصلة</string>
+    <string name="blocked_title">الأجهزة المحظورة</string>
+    <string name="badge_my_device">جهازي</string>
+    <string name="badge_blocked">محظور</string>
+    <string name="label_mac">عنوان MAC</string>
+    <string name="label_ip">عنوان IP</string>
+    <string name="label_band">التردد</string>
+    <string name="label_duration">مدة الاتصال</string>
+    <string name="action_block">حظر</string>
+    <string name="action_unblock">فك الحظر</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_24">2.4GHz</string>
+    <string name="filter_5">5GHz</string>
+    <string name="filter_lan">سلكي</string>
+    <string name="hint_search_device">ابحث بالاسم أو IP أو MAC</string>
+    <string name="empty_devices_title">لا توجد أجهزة متصلة</string>
+    <string name="empty_devices_body">اضغط تحديث لإعادة جلب قائمة الأجهزة من الراوتر.</string>
+    <string name="empty_blocked_title">لا توجد أجهزة محظورة</string>
+    <string name="empty_blocked_body">القائمة السوداء فارغة حاليًا. يمكنك حظر أي جهاز من شاشة الأجهزة.</string>
+    <string name="blocked_policy_note">يعمل الحظر بوضع القائمة السوداء (WifiMacFilterStatus=2) مع الحفاظ على جميع الأجهزة المحظورة مسبقًا وتطبيقه على 2.4GHz و5GHz معًا إن وجدا.</string>
+    <string name="my_device_protected_note">لا يمكن حظر جهازك الحالي لتجنب فقدان الاتصال بالراوتر.</string>
+
+    <!-- Confirmation Dialogs -->
+    <string name="dialog_block_title">تأكيد حظر الجهاز</string>
+    <string name="dialog_unblock_title">تأكيد فك الحظر</string>
+    <string name="action_confirm_block">تأكيد الحظر</string>
+    <string name="action_confirm_unblock">تأكيد فك الحظر</string>
+    <string name="msg_block_success">تم حظر الجهاز بنجاح وتحديث القائمة.</string>
+    <string name="msg_unblock_success">تم فك حظر الجهاز بنجاح وتحديث القائمة.</string>
+    <string name="msg_action_failed">تعذّر تنفيذ العملية. تحقق من الاتصال وحاول مجددًا.</string>
+    <string name="msg_session_renewed">انتهت الجلسة وأُعيد تسجيل الدخول تلقائيًا.</string>
+
+    <!-- Reboot -->
+    <string name="action_reboot_router">إعادة تشغيل الراوتر</string>
+    <string name="action_rebooting">جارٍ إرسال أمر إعادة التشغيل…</string>
+    <string name="reboot_card_subtitle">إعادة تشغيل Flybox عن بُعد عبر /api/device/control</string>
+    <string name="dialog_reboot_title">تأكيد إعادة تشغيل الراوتر</string>
+    <string name="dialog_reboot_message">هل تريد إعادة تشغيل الراوتر الآن؟\nسينقطع اتصال الإنترنت والواي فاي مؤقتًا لمدة دقيقة إلى دقيقتين حتى يكتمل الإقلاع.</string>
+    <string name="action_confirm_reboot">إعادة التشغيل الآن</string>
+    <string name="msg_reboot_success">تم إرسال أمر إعادة التشغيل بنجاح. قد يستغرق عودة الاتصال دقيقة إلى دقيقتين.</string>
+    <string name="msg_reboot_failed">تعذّر إعادة تشغيل الراوتر. تحقق من الاتصال وحاول مجددًا.</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">معلومات الاتصال ونقاط API المستخدمة</string>
+    <string name="band_unknown">غير محدد</string>
+    <string name="band_ethernet">كابل LAN</string>
+</resources>
