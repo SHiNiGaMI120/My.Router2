@@ -449,4 +449,63 @@ class ExampleRobolectricTest {
     assertFalse(outline.contains("AA:BB:CC:DD:EE:01"))
     assertFalse(outline.contains("SecretPhone"))
   }
+
+  @Test
+  fun `real H153-381 wifimacblacklist schema parses root status ignores whitelist and appends next slot in SSID0`() {
+    val rawXml = """<?xml version="1.0" encoding="UTF-8"?><response><wifimacfilterstatus>2</wifimacfilterstatus><enable>1</enable><Ssids><Ssid><Index>0</Index><wifimacwhitelist><WifiMacFilterMac0>FF:EE:DD:CC:BB:AA</WifiMacFilterMac0><wifihostname0>AllowedDevice</wifihostname0></wifimacwhitelist><wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>Blocked1</wifihostname0></wifimacblacklist></Ssid><Ssid><Index>1</Index><wifimacwhitelist/><wifimacblacklist/></Ssid></Ssids></response>"""
+
+    val state = HiLinkXmlParser.parseMacFilterState(
+      xml = rawXml,
+      endpointUsed = "/api/wlan/multi-macfilter-settings-ex",
+      usedFallback = false
+    )
+    assertTrue(state.parseComplete)
+    assertEquals(2, state.ssidFilters.size)
+    // Inherits root <wifimacfilterstatus>2</wifimacfilterstatus>
+    assertEquals(2, state.ssidFilters[0].status)
+    assertEquals(2, state.ssidFilters[1].status)
+    // Only blacklist entry is treated as blocked (whitelist MAC is NOT included)
+    val blocked = state.allBlockedDevices()
+    assertEquals(1, blocked.size)
+    assertEquals("AA:BB:CC:DD:EE:01", blocked[0].macAddress)
+    assertEquals("Blocked1", blocked[0].hostName)
+
+    assertTrue(HiLinkXmlParser.isWhitelistBlacklistExXml(rawXml))
+    val patched = HiLinkXmlParser.patchWhitelistBlacklistMacFilterXml(
+      rawXml = rawXml,
+      targetSsidIndex = "0",
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "NewBlocked",
+      block = true
+    )
+
+    val expected = """<?xml version="1.0" encoding="UTF-8"?><request><wifimacfilterstatus>2</wifimacfilterstatus><enable>1</enable><Ssids><Ssid><Index>0</Index><wifimacwhitelist><WifiMacFilterMac0>FF:EE:DD:CC:BB:AA</WifiMacFilterMac0><wifihostname0>AllowedDevice</wifihostname0></wifimacwhitelist><wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>Blocked1</wifihostname0><WifiMacFilterMac1>11:22:33:44:55:66</WifiMacFilterMac1><wifihostname1>NewBlocked</wifihostname1></wifimacblacklist></Ssid><Ssid><Index>1</Index><wifimacwhitelist/><wifimacblacklist/></Ssid></Ssids></request>"""
+    assertEquals(expected, patched)
+
+    // Verify empty <wifimacblacklist/> creates slot 0
+    val emptyXml = """<response><wifimacfilterstatus>0</wifimacfilterstatus><enable>0</enable><Ssids><Ssid><Index>0</Index><wifimacwhitelist/><wifimacblacklist/></Ssid></Ssids></response>"""
+    val patchedEmpty = HiLinkXmlParser.patchWhitelistBlacklistMacFilterXml(
+      rawXml = emptyXml,
+      targetSsidIndex = "0",
+      targetMac = "22:33:44:55:66:77",
+      targetHostName = "FirstBlock",
+      block = true
+    )
+    assertEquals(
+      """<request><wifimacfilterstatus>2</wifimacfilterstatus><enable>0</enable><Ssids><Ssid><Index>0</Index><wifimacwhitelist/><wifimacblacklist><WifiMacFilterMac0>22:33:44:55:66:77</WifiMacFilterMac0><wifihostname0>FirstBlock</wifihostname0></wifimacblacklist></Ssid></Ssids></request>""",
+      patchedEmpty
+    )
+
+    // Verify unblock removes ONLY matching slot from wifimacblacklist and preserves whitelist & other entries
+    val unblocked = HiLinkXmlParser.patchWhitelistBlacklistMacFilterXml(
+      rawXml = patched,
+      targetSsidIndex = "0",
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "NewBlocked",
+      block = false
+    )
+    assertTrue(unblocked.contains("<wifimacwhitelist><WifiMacFilterMac0>FF:EE:DD:CC:BB:AA</WifiMacFilterMac0><wifihostname0>AllowedDevice</wifihostname0></wifimacwhitelist>"))
+    assertTrue(unblocked.contains("<wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>Blocked1</wifihostname0></wifimacblacklist>"))
+    assertFalse(unblocked.contains("11:22:33:44:55:66"))
+  }
 }

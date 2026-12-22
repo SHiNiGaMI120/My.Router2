@@ -609,16 +609,21 @@ object HiLinkXmlParser {
         )
 
         var inSsid = false
+        var inWhitelist = false
+        var inBlacklist = false
+        var sawBlacklistTag = false
         var inNestedMacFilter = false
         var sawMacFiltersTag = false
         var macFiltersTagName = "macfilters"
         var macFilterItemTagName = "macfilter"
         var macValueTagName = "value"
         var macHostTagName = "hostname"
+        var rootStatus: Int? = null
         var currentTag: String? = null
         val textBuffer = StringBuilder()
 
         var ssidFields = linkedMapOf<String, String>()
+        var blacklistFields = linkedMapOf<String, String>()
         var ssidOrderedFields = mutableListOf<Pair<String, String>>()
         var nestedEntries = mutableListOf<MacFilterEntry>()
         var nestedValue = ""
@@ -631,8 +636,15 @@ object HiLinkXmlParser {
                     XmlPullParser.START_TAG -> {
                         val tag = parser.name
                         when {
+                            !inSsid && tag.equals("wifimacfilterstatus", ignoreCase = true) -> {
+                                currentTag = tag
+                                textBuffer.clear()
+                            }
                             tag.equals("Ssid", ignoreCase = true) -> {
                                 inSsid = true
+                                inWhitelist = false
+                                inBlacklist = false
+                                sawBlacklistTag = false
                                 inNestedMacFilter = false
                                 sawMacFiltersTag = false
                                 macFiltersTagName = "macfilters"
@@ -640,8 +652,20 @@ object HiLinkXmlParser {
                                 macValueTagName = "value"
                                 macHostTagName = "hostname"
                                 ssidFields = linkedMapOf()
+                                blacklistFields = linkedMapOf()
                                 ssidOrderedFields = mutableListOf()
                                 nestedEntries = mutableListOf()
+                                currentTag = null
+                            }
+                            inSsid && tag.equals("wifimacwhitelist", ignoreCase = true) -> {
+                                inWhitelist = true
+                                inBlacklist = false
+                                currentTag = null
+                            }
+                            inSsid && tag.equals("wifimacblacklist", ignoreCase = true) -> {
+                                inBlacklist = true
+                                inWhitelist = false
+                                sawBlacklistTag = true
                                 currentTag = null
                             }
                             inSsid && tag.equals("macfilters", ignoreCase = true) -> {
@@ -667,13 +691,28 @@ object HiLinkXmlParser {
                         }
                     }
                     XmlPullParser.TEXT -> {
-                        if (inSsid && currentTag != null) {
+                        if (currentTag != null) {
                             textBuffer.append(parser.text)
                         }
                     }
                     XmlPullParser.END_TAG -> {
                         val tag = parser.name
                         when {
+                            !inSsid && tag != null && tag.equals("wifimacfilterstatus", ignoreCase = true) && tag == currentTag -> {
+                                rootStatus = textBuffer.toString().trim().toIntOrNull()
+                                currentTag = null
+                                textBuffer.clear()
+                            }
+                            inSsid && tag.equals("wifimacwhitelist", ignoreCase = true) -> {
+                                inWhitelist = false
+                                currentTag = null
+                                textBuffer.clear()
+                            }
+                            inSsid && tag.equals("wifimacblacklist", ignoreCase = true) -> {
+                                inBlacklist = false
+                                currentTag = null
+                                textBuffer.clear()
+                            }
                             inSsid && tag.equals("macfilter", ignoreCase = true) -> {
                                 inNestedMacFilter = false
                                 currentTag = null
@@ -693,19 +732,37 @@ object HiLinkXmlParser {
                             }
                             inSsid && tag.equals("Ssid", ignoreCase = true) -> {
                                 inSsid = false
+                                inWhitelist = false
+                                inBlacklist = false
                                 currentTag = null
                                 textBuffer.clear()
+                                val fieldsForBuild = if (sawBlacklistTag) {
+                                    linkedMapOf<String, String>().apply {
+                                        putAll(ssidFields)
+                                        putAll(blacklistFields)
+                                    }
+                                } else {
+                                    ssidFields
+                                }
+                                val parsedSsid = buildSsidFilter(
+                                    fields = fieldsForBuild,
+                                    orderedFields = ssidOrderedFields,
+                                    nestedEntries = nestedEntries,
+                                    sawMacFiltersTag = sawMacFiltersTag,
+                                    macFiltersTagName = macFiltersTagName,
+                                    macFilterItemTagName = macFilterItemTagName,
+                                    macValueTagName = macValueTagName,
+                                    macHostTagName = macHostTagName
+                                )
+                                val hasExplicitSsidStatus = ssidFields.keys.any {
+                                    it.equals("WifiMacFilterStatus", ignoreCase = true)
+                                }
                                 ssids.add(
-                                    buildSsidFilter(
-                                        fields = ssidFields,
-                                        orderedFields = ssidOrderedFields,
-                                        nestedEntries = nestedEntries,
-                                        sawMacFiltersTag = sawMacFiltersTag,
-                                        macFiltersTagName = macFiltersTagName,
-                                        macFilterItemTagName = macFilterItemTagName,
-                                        macValueTagName = macValueTagName,
-                                        macHostTagName = macHostTagName
-                                    )
+                                    if (!hasExplicitSsidStatus && rootStatus != null) {
+                                        parsedSsid.copy(status = rootStatus!!)
+                                    } else {
+                                        parsedSsid
+                                    }
                                 )
                             }
                             inSsid && inNestedMacFilter && tag == currentTag -> {
@@ -721,6 +778,18 @@ object HiLinkXmlParser {
                                         nestedHostname = v
                                     }
                                 }
+                                currentTag = null
+                                textBuffer.clear()
+                            }
+                            inSsid && inWhitelist && tag != null && tag == currentTag -> {
+                                // Ignore whitelist MAC/hostname tags so they never mix with blacklist entries
+                                currentTag = null
+                                textBuffer.clear()
+                            }
+                            inSsid && inBlacklist && tag != null && tag == currentTag -> {
+                                val v = textBuffer.toString().trim()
+                                blacklistFields[tag] = v
+                                ssidOrderedFields.add(tag to v)
                                 currentTag = null
                                 textBuffer.clear()
                             }
@@ -989,10 +1058,179 @@ object HiLinkXmlParser {
     }
 
     /**
-     * Returns true if the XML uses the /api/wlan/multi-macfilter-settings-ex nested <macfilters> format.
+     * Returns true if the XML uses the /api/wlan/multi-macfilter-settings-ex nested <macfilters>
+     * or <wifimacblacklist> format.
      */
     fun isExMacFilterXml(xml: String): Boolean {
-        return Regex("""<\s*macfilters\b""", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+        return Regex("""<\s*(macfilters|wifimacblacklist)\b""", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+    }
+
+    /**
+     * Returns true if the XML uses the root <wifimacfilterstatus> + per-SSID
+     * <wifimacwhitelist>/<wifimacblacklist> schema.
+     */
+    fun isWhitelistBlacklistExXml(xml: String): Boolean {
+        return Regex("""<\s*wifimacblacklist\b""", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+    }
+
+    /**
+     * Patches the real BROVI H153-381 multi-macfilter-settings-ex schema verbatim:
+     * <response><wifimacfilterstatus>2</wifimacfilterstatus><enable>...</enable><Ssids>
+     *   <Ssid><Index>0</Index><wifimacwhitelist>...</wifimacwhitelist>
+     *   <wifimacblacklist><WifiMacFilterMac0>...</WifiMacFilterMac0><wifihostname0>...</wifihostname0></wifimacblacklist>
+     *   </Ssid>...
+     * </Ssids></response>
+     *
+     * - Converts root <response> to <request>.
+     * - On block: keeps <wifimacfilterstatus>=2, keeps <enable> verbatim, keeps <wifimacwhitelist> and
+     *   every other <Ssid> untouched byte-for-byte, and appends the new device into <wifimacblacklist>
+     *   of the target SSID using the NEXT slot number after the last existing WifiMacFilterMacN.
+     * - On unblock: removes the matching WifiMacFilterMacN/wifihostnameN from <wifimacblacklist>.
+     */
+    fun patchWhitelistBlacklistMacFilterXml(
+        rawXml: String,
+        targetSsidIndex: String,
+        targetMac: String,
+        targetHostName: String,
+        block: Boolean
+    ): String {
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+
+        val responseOpenRegex = Regex("""<\s*response(\b[^>]*)>""", RegexOption.IGNORE_CASE)
+        val responseCloseRegex = Regex("""<\s*/\s*response\s*>""", RegexOption.IGNORE_CASE)
+        var result = responseOpenRegex.find(rawXml)?.let { m ->
+            rawXml.replaceRange(m.range, "<request${m.groupValues[1]}>")
+        } ?: rawXml
+        result = responseCloseRegex.find(result)?.let { m ->
+            result.replaceRange(m.range, "</request>")
+        } ?: result
+
+        if (block) {
+            val statusPaired = Regex("""(<\s*(wifimacfilterstatus)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""", RegexOption.IGNORE_CASE)
+            val statusSelfClosing = Regex("""<\s*(wifimacfilterstatus)\s*/>""", RegexOption.IGNORE_CASE)
+            val pairedMatch = statusPaired.find(result)
+            val selfMatch = if (pairedMatch == null) statusSelfClosing.find(result) else null
+            result = when {
+                pairedMatch != null -> result.replaceRange(
+                    pairedMatch.range,
+                    "${pairedMatch.groupValues[1]}2${pairedMatch.groupValues[4]}"
+                )
+                selfMatch != null -> {
+                    val tag = selfMatch.groupValues[1]
+                    result.replaceRange(selfMatch.range, "<$tag>2</$tag>")
+                }
+                else -> result
+            }
+        }
+
+        val ssidBlockRegex = Regex(
+            """(<\s*Ssid\b[^>]*>)([\s\S]*?)(<\s*/\s*Ssid\s*>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val indexRegex = Regex("""<\s*Index\s*>([\s\S]*?)<\s*/\s*Index\s*>""", RegexOption.IGNORE_CASE)
+        val ssidMatches = ssidBlockRegex.findAll(result).toList()
+        if (ssidMatches.isEmpty()) return result
+
+        val sb = StringBuilder(result.length + 128)
+        var cursor = 0
+        var patched = false
+
+        for (match in ssidMatches) {
+            val openTag = match.groupValues[1]
+            val inner = match.groupValues[2]
+            val closeTag = match.groupValues[3]
+            val idxValue = indexRegex.find(inner)?.groupValues?.get(1)?.trim()
+
+            sb.append(result, cursor, match.range.first)
+            if (!patched && idxValue == targetSsidIndex) {
+                patched = true
+                sb.append(openTag)
+                sb.append(patchSsidBlacklistBlock(inner, normalizedMac, cleanHostName, block))
+                sb.append(closeTag)
+            } else {
+                sb.append(match.value)
+            }
+            cursor = match.range.last + 1
+        }
+        sb.append(result, cursor, result.length)
+        return sb.toString()
+    }
+
+    private fun patchSsidBlacklistBlock(
+        ssidInner: String,
+        normalizedMac: String,
+        cleanHostName: String,
+        block: Boolean
+    ): String {
+        val pairedBlacklist = Regex(
+            """(<\s*(wifimacblacklist)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val selfBlacklist = Regex("""<\s*(wifimacblacklist)\s*/>""", RegexOption.IGNORE_CASE)
+        val macSlotRegex = Regex(
+            """<\s*(WifiMacFilterMac(\d+))\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val hostPrefixRegex = Regex("""<\s*(wifihostname)\d+\s*(?:>|/>)""", RegexOption.IGNORE_CASE)
+
+        val pairedMatch = pairedBlacklist.find(ssidInner)
+        if (pairedMatch != null) {
+            val openTag = pairedMatch.groupValues[1]
+            val inner = pairedMatch.groupValues[3]
+            val closeTag = pairedMatch.groupValues[4]
+            val macMatches = macSlotRegex.findAll(inner).toList()
+
+            if (block) {
+                val alreadyExists = macMatches.any {
+                    it.groupValues[3].trim().equals(normalizedMac, ignoreCase = true)
+                }
+                if (alreadyExists) return ssidInner
+
+                val macPrefix = macMatches.firstOrNull()?.groupValues?.get(1)
+                    ?.replace(Regex("\\d+$"), "") ?: "WifiMacFilterMac"
+                val hostPrefix = hostPrefixRegex.find(inner)?.groupValues?.get(1) ?: "wifihostname"
+                val maxSlot = macMatches.mapNotNull { it.groupValues[2].toIntOrNull() }.maxOrNull() ?: -1
+                val nextSlot = maxSlot + 1
+                val newEntry = "<$macPrefix$nextSlot>${escapeXml(normalizedMac)}</$macPrefix$nextSlot>" +
+                    "<$hostPrefix$nextSlot>${escapeXml(cleanHostName)}</$hostPrefix$nextSlot>"
+                return ssidInner.replaceRange(pairedMatch.range, "$openTag$inner$newEntry$closeTag")
+            } else {
+                var newInner = inner
+                val slotsToRemove = macMatches.filter {
+                    it.groupValues[3].trim().equals(normalizedMac, ignoreCase = true)
+                }.map { it.groupValues[2] }.toSet()
+                if (slotsToRemove.isEmpty()) return ssidInner
+
+                val removalMatches = mutableListOf<IntRange>()
+                for (slot in slotsToRemove) {
+                    val mRegex = Regex(
+                        """<\s*(WifiMacFilterMac${Regex.escape(slot)})\s*(?:>[\s\S]*?<\s*/\s*\1\s*>|/>)""",
+                        RegexOption.IGNORE_CASE
+                    )
+                    val hRegex = Regex(
+                        """<\s*(wifihostname${Regex.escape(slot)})\s*(?:>[\s\S]*?<\s*/\s*\1\s*>|/>)""",
+                        RegexOption.IGNORE_CASE
+                    )
+                    mRegex.findAll(newInner).forEach { removalMatches.add(it.range) }
+                    hRegex.findAll(newInner).forEach { removalMatches.add(it.range) }
+                }
+                removalMatches.sortedByDescending { it.first }.forEach { range ->
+                    newInner = newInner.replaceRange(range, "")
+                }
+                return ssidInner.replaceRange(pairedMatch.range, "$openTag$newInner$closeTag")
+            }
+        }
+
+        val selfMatch = selfBlacklist.find(ssidInner)
+        if (selfMatch != null && block) {
+            val tag = selfMatch.groupValues[1]
+            val replacement = "<$tag><WifiMacFilterMac0>${escapeXml(normalizedMac)}</WifiMacFilterMac0>" +
+                "<wifihostname0>${escapeXml(cleanHostName)}</wifihostname0></$tag>"
+            return ssidInner.replaceRange(selfMatch.range, replacement)
+        }
+
+        return ssidInner
     }
 
     /**
