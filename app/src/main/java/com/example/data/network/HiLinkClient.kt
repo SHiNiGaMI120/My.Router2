@@ -329,8 +329,35 @@ class HiLinkClient(
 
         lastStatePasswordType = stateLogin?.passwordType?.toString() ?: "غير متاح"
 
-        // Always attempt SCRAM first; fallback to legacy ONLY if challenge_login returns HTTP 404 or 405
-        val scramSupported = attemptScramLogin(cleanCreds)
+        // Always attempt SCRAM first; fallback to legacy if challenge_login returned 404/405
+        // OR once with a fresh session/token when authentication_login returns 108006.
+        val scramSupported = try {
+            attemptScramLogin(cleanCreds)
+        } catch (scramError: RouterException) {
+            val isAuthLogin108006 = scramError.errorCode == "108006" &&
+                scramError.message.startsWith("[authentication_login]")
+            if (!isAuthLogin108006) throw scramError
+
+            try {
+                clearSession()
+                refreshSessionAndToken(cleanCreds.host)
+                attemptLegacyLogin(cleanCreds)
+                currentCredentials = cleanCreds
+                loginModeLabel = "SHA-256 / Base64 (احتياطي بعد 108006) • password_type=$lastStatePasswordType"
+                lastChallengeDiagnostic = listOfNotNull(
+                    lastChallengeDiagnostic,
+                    "تم الدخول بالطريقة الاحتياطية (legacy) بعد فشل authentication_login بكود 108006."
+                ).joinToString(" | ")
+                return
+            } catch (legacyError: RouterException) {
+                throw RouterException(
+                    type = legacyError.type,
+                    message = "${scramError.message}\n${legacyError.message}",
+                    errorCode = legacyError.errorCode ?: scramError.errorCode,
+                    cause = legacyError
+                )
+            }
+        }
         if (scramSupported) {
             currentCredentials = cleanCreds
             loginModeLabel = "SCRAM-SHA-256 (حديث) • password_type=$lastStatePasswordType"
