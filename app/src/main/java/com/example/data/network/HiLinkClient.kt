@@ -7,7 +7,9 @@ import com.example.data.model.NetworkStatus
 import com.example.data.model.RouterCredentials
 import com.example.data.model.RouterErrorType
 import com.example.data.model.RouterException
+import com.example.data.model.SsidMacFilter
 import com.example.data.model.TrafficStats
+import com.example.data.model.WifiBand
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -675,7 +677,9 @@ class HiLinkClient(
         httpCode: Int?,
         errorCode: String?,
         detail: String,
-        ssidCount: Int? = null
+        ssidCount: Int? = null,
+        ssidIndex: String? = null,
+        payloadBytes: Int? = null
     ): String {
         val parts = mutableListOf(
             "فشل الحظر [$stage]",
@@ -683,9 +687,75 @@ class HiLinkClient(
         )
         if (httpCode != null) parts.add("HTTP=$httpCode")
         if (!errorCode.isNullOrBlank()) parts.add("كود=$errorCode")
+        if (!ssidIndex.isNullOrBlank()) parts.add("SSID=$ssidIndex")
+        if (payloadBytes != null) parts.add("حجم الطلب=${payloadBytes} بايت")
         if (ssidCount != null) parts.add("عدد SSID=$ssidCount")
         parts.add(detail)
         return parts.joinToString(" | ")
+    }
+
+    private fun selectSingleTargetSsid(
+        filter: MacFilterState,
+        cleanMac: String,
+        block: Boolean,
+        targetSsid: String?,
+        targetBand: WifiBand?,
+        targetSsidIndices: List<String>
+    ): SsidMacFilter {
+        val ssids = filter.ssidFilters
+        val cleanTarget = targetSsid?.trim().orEmpty()
+
+        // When unblocking, prefer an SSID that actually contains the target MAC
+        if (!block) {
+            val containing = ssids.filter { ssid ->
+                ssid.entries.any { it.macAddress.equals(cleanMac, ignoreCase = true) }
+            }
+            if (containing.isNotEmpty()) {
+                val exact = containing.firstOrNull { ssid ->
+                    (cleanTarget.isNotEmpty() && (ssid.index == cleanTarget || ssid.ssidName?.equals(cleanTarget, ignoreCase = true) == true)) ||
+                        targetSsidIndices.contains(ssid.index)
+                }
+                return exact ?: containing.first()
+            }
+        }
+
+        // 1. Direct match by SSID index or SSID name if provided by HostInfo
+        if (cleanTarget.isNotEmpty()) {
+            ssids.firstOrNull { it.index == cleanTarget }?.let { return it }
+            ssids.firstOrNull { it.ssidName?.equals(cleanTarget, ignoreCase = true) == true }?.let { return it }
+        }
+        if (targetSsidIndices.isNotEmpty()) {
+            ssids.firstOrNull { targetSsidIndices.contains(it.index) }?.let { return it }
+        }
+
+        // 2. Match by device Wi-Fi band against SSID metadata (or typical 2.4=0 / 5G=1 indices)
+        val ssidText: (SsidMacFilter) -> String = { s ->
+            buildString {
+                append(s.ssidName.orEmpty()).append(' ')
+                s.extraFields.values.forEach { append(it).append(' ') }
+            }.lowercase()
+        }
+        when (targetBand) {
+            WifiBand.BAND_5_GHZ -> {
+                ssids.firstOrNull { s ->
+                    val txt = ssidText(s)
+                    txt.contains("5ghz") || txt.contains("5.0") || txt.contains("5g")
+                }?.let { return it }
+                ssids.firstOrNull { it.index == "1" }?.let { return it }
+                ssids.firstOrNull { it.index == "4" || it.index == "5" }?.let { return it }
+            }
+            WifiBand.BAND_24_GHZ -> {
+                ssids.firstOrNull { s ->
+                    val txt = ssidText(s)
+                    txt.contains("2.4") || txt.contains("24g") || txt.contains("2g")
+                }?.let { return it }
+                ssids.firstOrNull { it.index == "0" }?.let { return it }
+            }
+            else -> Unit
+        }
+
+        // 3. Fallback: first SSID already in blacklist mode (status=2), else first available SSID
+        return ssids.firstOrNull { it.status == 2 } ?: ssids.first()
     }
 
     private suspend fun attemptReloginAndReadMacFilter(
@@ -713,7 +783,10 @@ class HiLinkClient(
     suspend fun setDeviceBlocked(
         macAddress: String,
         hostName: String,
-        block: Boolean
+        block: Boolean,
+        targetSsid: String? = null,
+        targetBand: WifiBand? = null,
+        targetSsidIndices: List<String> = emptyList()
     ): DashboardSnapshot = withContext(Dispatchers.IO) {
         val creds = currentCredentials ?: throw RouterException(
             type = RouterErrorType.SESSION_EXPIRED,
@@ -735,6 +808,8 @@ class HiLinkClient(
         while (true) {
             var endpoint = MAC_FILTER_EX_ENDPOINT
             var appliedSsidCount: Int? = null
+            var selectedSsidIndex: String? = null
+            var payloadBytes: Int? = null
             var lastHttpCode: Int? = null
             var lastErrCode: String? = null
             var verifiedAfterDropNote: String? = null
@@ -784,9 +859,20 @@ class HiLinkClient(
             }
 
             endpoint = currentFilter.endpointUsed
-            appliedSsidCount = currentFilter.ssidFilters.size.coerceAtLeast(1)
+            if (currentFilter.ssidFilters.isEmpty()) {
+                throw RouterException(
+                    type = RouterErrorType.INVALID_RESPONSE,
+                    message = buildMacStageError(
+                        stage = "القراءة",
+                        endpoint = endpoint,
+                        httpCode = null,
+                        errorCode = null,
+                        detail = currentFilter.parseError ?: "لم يتم العثور على شبكات SSID في رد قائمة الحظر"
+                    )
+                )
+            }
 
-            // Stage 2: Send MAC filter update (POST)
+            // Stage 2: Send MAC filter update for ONE target SSID only (POST)
             var sendSucceeded = false
             var verifyAlreadyDone = false
             var lastSendException: RouterException? = null
@@ -814,7 +900,39 @@ class HiLinkClient(
                 }
 
                 endpoint = targetEndpoint
-                appliedSsidCount = currentFilter.ssidFilters.size.coerceAtLeast(1)
+                if (currentFilter.ssidFilters.isEmpty()) {
+                    throw RouterException(
+                        type = RouterErrorType.INVALID_RESPONSE,
+                        message = buildMacStageError(
+                            stage = "تحليل القائمة",
+                            endpoint = endpoint,
+                            httpCode = lastHttpCode,
+                            errorCode = lastErrCode,
+                            detail = currentFilter.parseError ?: "لم يتم العثور على شبكة SSID صالحة"
+                        )
+                    )
+                }
+
+                val targetSsidFilter = selectSingleTargetSsid(
+                    filter = currentFilter,
+                    cleanMac = cleanMac,
+                    block = block,
+                    targetSsid = targetSsid,
+                    targetBand = targetBand,
+                    targetSsidIndices = targetSsidIndices
+                )
+                selectedSsidIndex = targetSsidFilter.index
+                appliedSsidCount = 1
+
+                val payload = HiLinkXmlParser.buildUpdatedMacFilterXmlForSingleSsid(
+                    ssid = targetSsidFilter,
+                    isFlatResponse = currentFilter.isFlatResponse,
+                    targetMac = cleanMac,
+                    targetHostName = hostName,
+                    block = block
+                )
+                payloadBytes = payload.toByteArray(Charsets.UTF_8).size
+
                 val token = try {
                     nextTokenOrNull() ?: fetchFreshSesTokToken(creds.host)
                 } catch (e: RouterException) {
@@ -835,19 +953,14 @@ class HiLinkClient(
                             httpCode = null,
                             errorCode = e.errorCode,
                             detail = formatExceptionDetail(e),
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = e.errorCode,
                         cause = e
                     )
                 }
-
-                val payload = HiLinkXmlParser.buildUpdatedMacFilterXml(
-                    currentState = currentFilter,
-                    targetMac = cleanMac,
-                    targetHostName = hostName,
-                    block = block
-                )
 
                 val sendResult = try {
                     postXmlRequest(creds.host, endpoint, payload, token = token)
@@ -875,7 +988,9 @@ class HiLinkClient(
                                     httpCode = null,
                                     errorCode = e.errorCode,
                                     detail = "${formatExceptionDetail(e)} | بعد إعادة الدخول لم يتغير وجود الجهاز في قائمة الحظر",
-                                    ssidCount = appliedSsidCount
+                                    ssidCount = appliedSsidCount,
+                                    ssidIndex = selectedSsidIndex,
+                                    payloadBytes = payloadBytes
                                 ),
                                 errorCode = e.errorCode,
                                 cause = e
@@ -889,7 +1004,9 @@ class HiLinkClient(
                                     httpCode = null,
                                     errorCode = e.errorCode,
                                     detail = "خطأ الإرسال: ${formatExceptionDetail(e)} | خطأ التحقق: ${verifyErr ?: "غير معروف"}",
-                                    ssidCount = appliedSsidCount
+                                    ssidCount = appliedSsidCount,
+                                    ssidIndex = selectedSsidIndex,
+                                    payloadBytes = payloadBytes
                                 ),
                                 errorCode = e.errorCode,
                                 cause = e
@@ -904,7 +1021,9 @@ class HiLinkClient(
                             httpCode = null,
                             errorCode = e.errorCode,
                             detail = formatExceptionDetail(e),
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = e.errorCode,
                         cause = e
@@ -931,7 +1050,9 @@ class HiLinkClient(
                             httpCode = code,
                             errorCode = errCode,
                             detail = base.message,
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = errCode,
                         cause = base
@@ -957,7 +1078,9 @@ class HiLinkClient(
                             httpCode = code,
                             errorCode = errCode,
                             detail = base.message,
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = errCode,
                         cause = base
@@ -971,7 +1094,9 @@ class HiLinkClient(
                             httpCode = code,
                             errorCode = null,
                             detail = "رفض الراوتر تعديل قائمة الحظر",
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         )
                     )
                 }
@@ -990,7 +1115,9 @@ class HiLinkClient(
                             httpCode = lastHttpCode,
                             errorCode = reloginErr.errorCode,
                             detail = formatExceptionDetail(reloginErr),
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = reloginErr.errorCode,
                         cause = reloginErr,
@@ -1009,7 +1136,9 @@ class HiLinkClient(
                         httpCode = lastHttpCode,
                         errorCode = lastErrCode,
                         detail = lastSendException?.let { formatExceptionDetail(it) } ?: "لم ينجح الإرسال",
-                        ssidCount = appliedSsidCount
+                        ssidCount = appliedSsidCount,
+                        ssidIndex = selectedSsidIndex,
+                        payloadBytes = payloadBytes
                     ),
                     errorCode = lastErrCode,
                     cause = lastSendException
@@ -1037,7 +1166,9 @@ class HiLinkClient(
                             httpCode = lastHttpCode,
                             errorCode = verifyErr.errorCode,
                             detail = "${formatExceptionDetail(verifyErr)} | بعد إعادة الدخول: ${retryErr ?: "غير معروف"}",
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         ),
                         errorCode = verifyErr.errorCode,
                         cause = verifyErr
@@ -1054,7 +1185,9 @@ class HiLinkClient(
                             httpCode = lastHttpCode,
                             errorCode = lastErrCode,
                             detail = "أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر",
-                            ssidCount = appliedSsidCount
+                            ssidCount = appliedSsidCount,
+                            ssidIndex = selectedSsidIndex,
+                            payloadBytes = payloadBytes
                         )
                     )
                 }

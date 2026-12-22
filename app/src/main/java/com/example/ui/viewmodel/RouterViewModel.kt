@@ -387,7 +387,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
                     block = true,
-                    targetSsid = action.device.associatedSsid
+                    targetSsid = action.device.associatedSsid,
+                    targetBand = action.device.band
                 )
             }
             is PendingConfirmAction.UnblockConnectedDevice -> {
@@ -397,7 +398,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
                     block = false,
-                    targetSsid = action.device.associatedSsid
+                    targetSsid = action.device.associatedSsid,
+                    targetBand = action.device.band
                 )
             }
             is PendingConfirmAction.UnblockBlockedDevice -> {
@@ -407,7 +409,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     macAddress = action.device.macAddress,
                     hostName = action.device.displayName,
                     block = false,
-                    targetSsid = null
+                    targetSsid = null,
+                    targetSsidIndices = action.device.appliedSsidIndices
                 )
             }
             PendingConfirmAction.RebootRouter -> {
@@ -470,7 +473,9 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         macAddress: String,
         hostName: String,
         block: Boolean,
-        targetSsid: String? = null
+        targetSsid: String? = null,
+        targetBand: WifiBand? = null,
+        targetSsidIndices: List<String> = emptyList()
     ) {
         val state = _uiState.value
         if (state.isPerformingAction || state.isRebooting || state.isLoggingIn) return
@@ -486,7 +491,10 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 val updatedSnapshot = client.setDeviceBlocked(
                     macAddress = macAddress,
                     hostName = hostName,
-                    block = block
+                    block = block,
+                    targetSsid = targetSsid,
+                    targetBand = targetBand,
+                    targetSsidIndices = targetSsidIndices
                 )
                 _uiState.update {
                     it.copy(
