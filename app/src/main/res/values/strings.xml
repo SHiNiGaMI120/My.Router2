@@ -96,6 +96,9 @@
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">معلومات الاتصال ونقاط API المستخدمة</string>
+    <string name="action_copy_mac_structure">نسخ بنية قائمة الحظر</string>
+    <string name="action_loading_mac_structure">جارٍ جلب البنية…</string>
+    <string name="msg_mac_structure_copied">تم جلب بنية قائمة الحظر ونسخها للحافظة.</string>
     <string name="band_unknown">غير محدد</string>
     <string name="band_ethernet">كابل LAN</string>
 

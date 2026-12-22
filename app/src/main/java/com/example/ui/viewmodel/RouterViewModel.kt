@@ -77,7 +77,10 @@ data class RouterUiState(
     val planSettingsError: String? = null,
     // Dialogs & feedback
     val pendingConfirm: PendingConfirmAction? = null,
-    val feedbackBanner: FeedbackBanner? = null
+    val feedbackBanner: FeedbackBanner? = null,
+    // Sanitized MAC filter structure diagnostic
+    val macFilterStructureText: String? = null,
+    val isLoadingMacStructure: Boolean = false
 ) {
     val filteredConnectedDevices: List<ConnectedDevice>
         get() {
@@ -205,6 +208,30 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun dismissBanner() {
         feedbackClearJob?.cancel()
         _uiState.update { it.copy(feedbackBanner = null) }
+    }
+
+    fun fetchMacFilterStructure(onReady: (String) -> Unit) {
+        if (_uiState.value.isLoadingMacStructure) return
+        _uiState.update { it.copy(isLoadingMacStructure = true) }
+        viewModelScope.launch {
+            try {
+                val structure = client.fetchMacFilterExStructure()
+                _uiState.update {
+                    it.copy(
+                        macFilterStructureText = structure,
+                        isLoadingMacStructure = false
+                    )
+                }
+                onReady(structure)
+                showBanner("تم جلب بنية قائمة الحظر ونسخها للحافظة.", isError = false)
+            } catch (e: RouterException) {
+                _uiState.update { it.copy(isLoadingMacStructure = false) }
+                showBanner(e.message, isError = true)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMacStructure = false) }
+                showBanner("تعذّر جلب بنية قائمة الحظر من الراوتر.", isError = true)
+            }
+        }
     }
 
     private fun showBanner(message: String, isError: Boolean = false) {

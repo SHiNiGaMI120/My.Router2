@@ -1065,6 +1065,90 @@ object HiLinkXmlParser {
         return """<?xml version="1.0" encoding="UTF-8"?><request><wifihostname>${escapeXml(cleanHostName)}</wifihostname><WifiMacFilterMac>${escapeXml(normalizedMac)}</WifiMacFilterMac></request>"""
     }
 
+    /**
+     * Produces a sanitized structural outline of the MAC filter XML showing:
+     * - Exact tag names, nesting, and order.
+     * - Values ONLY for <Index> and <WifiMacFilterStatus>.
+     * - No MAC addresses, hostnames, or other leaf values (non-empty values replaced with ***).
+     */
+    fun extractSanitizedMacFilterStructure(xml: String): String {
+        if (xml.isBlank()) return "رد فارغ."
+        val parser = createParser(xml) ?: return "تعذّر إنشاء محلل XML."
+
+        val out = StringBuilder()
+        var depth = 0
+        val tagStack = ArrayDeque<String>()
+        val textBuffer = StringBuilder()
+        var hasChildElement = BooleanArray(64)
+
+        fun ensureCapacity(d: Int) {
+            if (d >= hasChildElement.size) {
+                hasChildElement = hasChildElement.copyOf(d + 32)
+            }
+        }
+
+        fun indent(level: Int): String = "  ".repeat(level.coerceAtLeast(0))
+
+        return try {
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> {
+                        val name = parser.name.orEmpty()
+                        if (depth > 0) {
+                            ensureCapacity(depth - 1)
+                            if (!hasChildElement[depth - 1]) {
+                                out.append('\n')
+                            }
+                            hasChildElement[depth - 1] = true
+                        }
+                        ensureCapacity(depth)
+                        hasChildElement[depth] = false
+                        tagStack.addLast(name)
+                        textBuffer.clear()
+                        out.append(indent(depth)).append('<').append(name).append('>')
+                        depth++
+                    }
+                    XmlPullParser.TEXT -> {
+                        if (tagStack.isNotEmpty()) {
+                            textBuffer.append(parser.text.orEmpty())
+                        }
+                    }
+                    XmlPullParser.END_TAG -> {
+                        val name = parser.name.orEmpty()
+                        depth = (depth - 1).coerceAtLeast(0)
+                        if (tagStack.isNotEmpty()) tagStack.removeLast()
+
+                        val hadChildren = if (depth < hasChildElement.size) hasChildElement[depth] else false
+                        if (hadChildren) {
+                            out.append(indent(depth)).append("</").append(name).append(">\n")
+                        } else {
+                            val rawText = textBuffer.toString().trim()
+                            val keepValue = name.equals("Index", ignoreCase = true) ||
+                                name.equals("WifiMacFilterStatus", ignoreCase = true)
+                            val safeValue = when {
+                                keepValue -> rawText
+                                rawText.isEmpty() -> ""
+                                else -> "***"
+                            }
+                            out.append(safeValue).append("</").append(name).append(">\n")
+                        }
+                        textBuffer.clear()
+                    }
+                }
+                event = parser.next()
+            }
+            out.toString().trimEnd().ifBlank { "لا توجد وسوم في الرد." }
+        } catch (e: Exception) {
+            val partial = out.toString().trimEnd()
+            if (partial.isNotBlank()) {
+                "$partial\n[تحذير: توقف التحليل - ${e.javaClass.simpleName}]"
+            } else {
+                "تعذّر تحليل بنية XML (${e.javaClass.simpleName})."
+            }
+        }
+    }
+
     private fun appendSsidBodyPreservingOrder(
         sb: StringBuilder,
         ssid: SsidMacFilter,

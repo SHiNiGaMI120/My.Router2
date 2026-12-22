@@ -411,4 +411,42 @@ class ExampleRobolectricTest {
       payload
     )
   }
+
+  @Test
+  fun `extractSanitizedMacFilterStructure shows tags order index and status without MACs or names`() {
+    val xml = """
+      <response>
+        <Ssids>
+          <Ssid>
+            <Index>0</Index>
+            <WifiMacFilterStatus>2</WifiMacFilterStatus>
+            <macfilterimmediatework>1</macfilterimmediatework>
+            <macfilters>
+              <macfilter>
+                <value>AA:BB:CC:DD:EE:01</value>
+                <hostname>SecretPhone</hostname>
+              </macfilter>
+            </macfilters>
+          </Ssid>
+          <Ssid>
+            <Index>1</Index>
+            <WifiMacFilterStatus>0</WifiMacFilterStatus>
+            <macfilters></macfilters>
+          </Ssid>
+        </Ssids>
+      </response>
+    """.trimIndent()
+
+    val outline = HiLinkXmlParser.extractSanitizedMacFilterStructure(xml)
+    assertTrue(outline.contains("<Index>0</Index>"))
+    assertTrue(outline.contains("<WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+    assertTrue(outline.contains("<Index>1</Index>"))
+    assertTrue(outline.contains("<WifiMacFilterStatus>0</WifiMacFilterStatus>"))
+    assertTrue(outline.contains("<macfilterimmediatework>***</macfilterimmediatework>"))
+    assertTrue(outline.contains("<value>***</value>"))
+    assertTrue(outline.contains("<hostname>***</hostname>"))
+    assertTrue(outline.contains("<macfilters></macfilters>"))
+    assertFalse(outline.contains("AA:BB:CC:DD:EE:01"))
+    assertFalse(outline.contains("SecretPhone"))
+  }
 }

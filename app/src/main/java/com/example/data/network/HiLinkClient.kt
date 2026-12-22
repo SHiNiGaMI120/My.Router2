@@ -1725,6 +1725,35 @@ class HiLinkClient(
         )
     }
 
+    /**
+     * Read-only diagnostic helper: fetches /api/wlan/multi-macfilter-settings-ex
+     * and returns ONLY tag names, order, and Index/WifiMacFilterStatus values (no MACs or hostnames).
+     */
+    suspend fun fetchMacFilterExStructure(): String = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val (code, body) = getRequest(creds.host, MAC_FILTER_EX_ENDPOINT)
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null) {
+                    if (isAuthOrSessionError(errCode)) throw mapHiLinkError(errCode)
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "أرجع $MAC_FILTER_EX_ENDPOINT كود خطأ $errCode (HTTP $code).",
+                        errorCode = errCode
+                    )
+                }
+                if (code !in 200..299 || body.isBlank()) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "تعذّر قراءة $MAC_FILTER_EX_ENDPOINT (HTTP $code)."
+                    )
+                }
+                val structure = HiLinkXmlParser.extractSanitizedMacFilterStructure(body)
+                "endpoint: $MAC_FILTER_EX_ENDPOINT (HTTP $code, ${body.toByteArray(Charsets.UTF_8).size} بايت)\n$structure"
+            }
+        }
+    }
+
     companion object {
         private const val MAC_FILTER_SINGLE_ENDPOINT = "/api/wlan/mac-filter"
         private const val MAC_FILTER_EX_ENDPOINT = "/api/wlan/multi-macfilter-settings-ex"

@@ -171,7 +171,8 @@ fun FlyboxApp(
                                             viewModel.requestConfirmAction(PendingConfirmAction.RebootRouter)
                                         },
                                         onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) },
-                                        onOpenBlocked = { viewModel.selectTab(AppTab.BLOCKED) }
+                                        onOpenBlocked = { viewModel.selectTab(AppTab.BLOCKED) },
+                                        onCopyMacStructureClick = viewModel::fetchMacFilterStructure
                                     )
                                     AppTab.DEVICES -> ConnectedDevicesScreen(
                                         uiState = uiState,
