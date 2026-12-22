@@ -619,6 +619,7 @@ object HiLinkXmlParser {
         var macValueTagName = "value"
         var macHostTagName = "hostname"
         var rootStatus: Int? = null
+        val ssidsWithoutExplicitStatus = mutableSetOf<Int>()
         var currentTag: String? = null
         val textBuffer = StringBuilder()
 
@@ -752,18 +753,16 @@ object HiLinkXmlParser {
                                     macFiltersTagName = macFiltersTagName,
                                     macFilterItemTagName = macFilterItemTagName,
                                     macValueTagName = macValueTagName,
-                                    macHostTagName = macHostTagName
+                                    macHostTagName = macHostTagName,
+                                    hasExplicitBlacklist = sawBlacklistTag
                                 )
                                 val hasExplicitSsidStatus = ssidFields.keys.any {
                                     it.equals("WifiMacFilterStatus", ignoreCase = true)
                                 }
-                                ssids.add(
-                                    if (!hasExplicitSsidStatus && rootStatus != null) {
-                                        parsedSsid.copy(status = rootStatus!!)
-                                    } else {
-                                        parsedSsid
-                                    }
-                                )
+                                if (!hasExplicitSsidStatus) {
+                                    ssidsWithoutExplicitStatus.add(ssids.size)
+                                }
+                                ssids.add(parsedSsid)
                             }
                             inSsid && inNestedMacFilter && tag == currentTag -> {
                                 val v = textBuffer.toString().trim()
@@ -850,9 +849,18 @@ object HiLinkXmlParser {
             )
         }
 
+        // Apply root <wifimacfilterstatus> AFTER parsing finishes so tag order (before or after <Ssids>) never matters
+        val finalSsids = if (rootStatus != null) {
+            ssids.mapIndexed { idx, ssid ->
+                if (ssidsWithoutExplicitStatus.contains(idx)) ssid.copy(status = rootStatus) else ssid
+            }
+        } else {
+            ssids
+        }
+
         return MacFilterState(
             endpointUsed = endpointUsed,
-            ssidFilters = ssids,
+            ssidFilters = finalSsids,
             usedFallbackEndpoint = usedFallback,
             parseComplete = true,
             parseError = null,
@@ -906,7 +914,8 @@ object HiLinkXmlParser {
         macFiltersTagName: String = "macfilters",
         macFilterItemTagName: String = "macfilter",
         macValueTagName: String = "value",
-        macHostTagName: String = "hostname"
+        macHostTagName: String = "hostname",
+        hasExplicitBlacklist: Boolean = false
     ): SsidMacFilter {
         val effectiveOrdered = if (orderedFields.isNotEmpty()) {
             orderedFields
@@ -1001,7 +1010,8 @@ object HiLinkXmlParser {
             macSlotCount = seenSlots.size,
             macTagPrefix = macTagPrefix,
             hostTagPrefix = hostTagPrefix,
-            ssidName = ssidName
+            ssidName = ssidName,
+            hasExplicitBlacklist = hasExplicitBlacklist
         )
     }
 

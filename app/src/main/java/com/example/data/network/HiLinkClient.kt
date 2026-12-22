@@ -800,6 +800,12 @@ class HiLinkClient(
         return ssids.firstOrNull { it.status == 2 } ?: ssids.first()
     }
 
+    private fun isMacPresentInAnySsid(state: MacFilterState, cleanMac: String): Boolean {
+        return state.ssidFilters.any { ssid ->
+            ssid.entries.any { it.macAddress.equals(cleanMac, ignoreCase = true) }
+        }
+    }
+
     private suspend fun attemptReloginAndReadMacFilter(
         creds: RouterCredentials,
         cleanMac: String,
@@ -811,9 +817,7 @@ class HiLinkClient(
                 loginInternal(creds)
             }
             val verifiedState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
-            val isNowBlocked = verifiedState.allBlockedDevices().any {
-                it.macAddress.equals(cleanMac, ignoreCase = true)
-            }
+            val isNowBlocked = isMacPresentInAnySsid(verifiedState, cleanMac)
             (isNowBlocked == expectedBlocked) to null
         } catch (verifyErr: RouterException) {
             null to formatExceptionDetail(verifyErr)
@@ -931,8 +935,8 @@ class HiLinkClient(
                 currentFilter
             } else null
 
-            // Use /api/wlan/multi-macfilter-settings-ex verbatim matching the real router schema
-            val endpointsToTry = listOf(MAC_FILTER_EX_ENDPOINT)
+            // Read full structure from multi-macfilter-settings-ex and POST it to multi-macfilter-settings
+            val endpointsToTry = listOf(MAC_FILTER_LEGACY_ENDPOINT)
 
             var triggerReloginRetry = false
             for ((idx, targetEndpoint) in endpointsToTry.withIndex()) {
@@ -1261,9 +1265,7 @@ class HiLinkClient(
                         fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
                     }
                     verifiedState = readState
-                    readState.allBlockedDevices().any {
-                        it.macAddress.equals(cleanMac, ignoreCase = true)
-                    }
+                    isMacPresentInAnySsid(readState, cleanMac)
                 } catch (verifyErr: RouterException) {
                     val (confirmed, retryErr) = attemptReloginAndReadMacFilter(
                         creds = creds,
@@ -1287,47 +1289,37 @@ class HiLinkClient(
                     )
                 }
 
-                // If target SSID's WifiMacFilterStatus is not 2 on block, retry once explicitly setting it to 2
+                // If MAC is not yet found in any SSID and target SSID's status is not 2 on block, retry once explicitly setting it to 2
                 // using the EXACT XML format matching the endpoint (never fall back from mac-filter to old endpoints).
                 val targetSsidAfterRead = verifiedState?.ssidFilters?.firstOrNull { it.index == selectedSsidIndex }
                 var retryDetail: String? = null
-                if (endpoint != MAC_FILTER_SINGLE_ENDPOINT &&
+                if (isNowBlocked != block &&
+                    endpoint != MAC_FILTER_SINGLE_ENDPOINT &&
                     block && verifiedState != null && targetSsidAfterRead != null &&
                     targetSsidAfterRead.status != MacFilterState.BLACKLIST_STATUS &&
                     !selectedSsidIndex.isNullOrBlank()
                 ) {
-                    val patchedRetry: String? = if (endpoint == MAC_FILTER_LEGACY_ENDPOINT) {
-                        val legacyRetrySsid = targetSsidAfterRead.copy(status = MacFilterState.BLACKLIST_STATUS)
-                        HiLinkXmlParser.buildLegacySingleSsidMacFilterXml(
-                            ssid = legacyRetrySsid,
-                            targetMac = cleanMac,
-                            targetHostName = hostName,
-                            block = true,
-                            slotCountOverride = lastLegacySlotCount
-                        ).takeUnless { HiLinkXmlParser.isExMacFilterXml(it) }
-                    } else {
-                        val rawForRetry = verifiedState.rawXml.takeIf { HiLinkXmlParser.isExMacFilterXml(it) }
-                            ?: currentFilter.rawXml.takeIf { HiLinkXmlParser.isExMacFilterXml(it) }
-                        if (!rawForRetry.isNullOrBlank()) {
-                            if (HiLinkXmlParser.isWhitelistBlacklistExXml(rawForRetry)) {
-                                HiLinkXmlParser.patchWhitelistBlacklistMacFilterXml(
-                                    rawXml = rawForRetry,
-                                    targetSsidIndex = selectedSsidIndex,
-                                    targetMac = cleanMac,
-                                    targetHostName = hostName,
-                                    block = true
-                                )
-                            } else {
-                                HiLinkXmlParser.patchRawMacFilterXml(
-                                    rawXml = rawForRetry,
-                                    targetSsidIndex = selectedSsidIndex,
-                                    targetMac = cleanMac,
-                                    targetHostName = hostName,
-                                    block = true
-                                )
-                            }
-                        } else null
-                    }
+                    val rawForRetry = verifiedState.rawXml.takeIf { HiLinkXmlParser.isExMacFilterXml(it) }
+                        ?: currentFilter.rawXml.takeIf { HiLinkXmlParser.isExMacFilterXml(it) }
+                    val patchedRetry: String? = if (!rawForRetry.isNullOrBlank()) {
+                        if (HiLinkXmlParser.isWhitelistBlacklistExXml(rawForRetry)) {
+                            HiLinkXmlParser.patchWhitelistBlacklistMacFilterXml(
+                                rawXml = rawForRetry,
+                                targetSsidIndex = selectedSsidIndex,
+                                targetMac = cleanMac,
+                                targetHostName = hostName,
+                                block = true
+                            )
+                        } else {
+                            HiLinkXmlParser.patchRawMacFilterXml(
+                                rawXml = rawForRetry,
+                                targetSsidIndex = selectedSsidIndex,
+                                targetMac = cleanMac,
+                                targetHostName = hostName,
+                                block = true
+                            )
+                        }
+                    } else null
                     if (!patchedRetry.isNullOrBlank()) {
                         val origin = baseUrl(creds.host)
                         val macHeaders = mapOf(
@@ -1365,9 +1357,7 @@ class HiLinkClient(
                             delay(2_000L)
                             val reReadState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
                             verifiedState = reReadState
-                            isNowBlocked = reReadState.allBlockedDevices().any {
-                                it.macAddress.equals(cleanMac, ignoreCase = true)
-                            }
+                            isNowBlocked = isMacPresentInAnySsid(reReadState, cleanMac)
                             forceStatus2Note = retryDetail
                         } catch (retryEx: Exception) {
                             retryDetail = "فشلت إعادة الإرسال بضبط status=2 صراحة (بدل ${targetSsidAfterRead.status}): ${formatExceptionDetail(retryEx)}"

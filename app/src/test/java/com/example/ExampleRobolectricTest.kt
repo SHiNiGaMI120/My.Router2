@@ -508,4 +508,47 @@ class ExampleRobolectricTest {
     assertTrue(unblocked.contains("<wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>Blocked1</wifihostname0></wifimacblacklist>"))
     assertFalse(unblocked.contains("11:22:33:44:55:66"))
   }
+
+  @Test
+  fun `wifimacblacklist entries appear in blocked list across any SSID even if root status trails or is not 2`() {
+    val xml = """
+      <response>
+        <Ssids>
+          <Ssid>
+            <Index>0</Index>
+            <wifimacwhitelist>
+              <WifiMacFilterMac0>99:88:77:66:55:44</WifiMacFilterMac0>
+              <wifihostname0>WhitelistOnly</wifihostname0>
+            </wifimacwhitelist>
+            <wifimacblacklist/>
+          </Ssid>
+          <Ssid>
+            <Index>3</Index>
+            <wifimacwhitelist/>
+            <wifimacblacklist>
+              <WifiMacFilterMac0>AA:BB:CC:11:22:33</WifiMacFilterMac0>
+              <wifihostname0>BlockedOnSsid3</wifihostname0>
+            </wifimacblacklist>
+          </Ssid>
+        </Ssids>
+        <wifimacfilterstatus>0</wifimacfilterstatus>
+      </response>
+    """.trimIndent()
+
+    val state = HiLinkXmlParser.parseMacFilterState(
+      xml = xml,
+      endpointUsed = "/api/wlan/multi-macfilter-settings-ex",
+      usedFallback = false
+    )
+    assertTrue(state.parseComplete)
+    assertEquals(0, state.ssidFilters[0].status)
+    assertEquals(0, state.ssidFilters[1].status)
+    assertTrue(state.ssidFilters[1].hasExplicitBlacklist)
+
+    val blocked = state.allBlockedDevices()
+    assertEquals(1, blocked.size)
+    assertEquals("AA:BB:CC:11:22:33", blocked[0].macAddress)
+    assertEquals("BlockedOnSsid3", blocked[0].hostName)
+    assertEquals(listOf("3"), blocked[0].appliedSsidIndices)
+  }
 }

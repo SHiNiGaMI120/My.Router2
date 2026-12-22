@@ -152,7 +152,8 @@ data class SsidMacFilter(
     val macSlotCount: Int = 0,
     val macTagPrefix: String = "WifiMacFilterMac",
     val hostTagPrefix: String = "wifihostname",
-    val ssidName: String? = null
+    val ssidName: String? = null,
+    val hasExplicitBlacklist: Boolean = false
 )
 
 enum class MacSlotFormat {
@@ -171,7 +172,7 @@ data class MacFilterState(
 ) {
     fun allBlockedDevices(): List<BlockedDevice> {
         val byMac = linkedMapOf<String, Pair<String, MutableList<String>>>()
-        ssidFilters.filter { it.status == BLACKLIST_STATUS }.forEach { ssid ->
+        ssidFilters.filter { it.hasExplicitBlacklist || it.status == BLACKLIST_STATUS }.forEach { ssid ->
             ssid.entries.forEach { entry ->
                 val normalized = entry.macAddress.uppercase()
                 val existing = byMac[normalized]
