@@ -36,14 +36,19 @@ class HiLinkClient(
 
     private val sessionCookies = LinkedHashMap<String, String>()
     private val tokenLock = Any()
-    private var tokenOne: String? = null
-    private var tokenTwo: String? = null
+    private val tokenQueue = ArrayDeque<String>()
 
     @Volatile
     private var currentCredentials: RouterCredentials? = null
 
     @Volatile
     private var loginModeLabel: String = "SCRAM-SHA-256"
+
+    @Volatile
+    private var lastStatePasswordType: String = "غير متاح"
+
+    @Volatile
+    private var lastChallengeDiagnostic: String? = null
 
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -95,25 +100,29 @@ class HiLinkClient(
     fun clearSession() {
         synchronized(sessionCookies) { sessionCookies.clear() }
         synchronized(tokenLock) {
-            tokenOne = null
-            tokenTwo = null
+            tokenQueue.clear()
         }
     }
 
-    private fun setTokens(newTokenOne: String?, newTokenTwo: String? = null) {
+    private fun enqueueToken(value: String?) {
+        val clean = value?.trim().orEmpty()
+        if (clean.isEmpty()) return
         synchronized(tokenLock) {
-            if (!newTokenOne.isNullOrBlank()) {
-                tokenOne = newTokenOne.trim()
+            if (!tokenQueue.contains(clean)) {
+                tokenQueue.addLast(clean)
             }
-            if (!newTokenTwo.isNullOrBlank()) {
-                tokenTwo = newTokenTwo.trim()
-            }
+        }
+    }
+
+    private fun peekTokenOrNull(): String? {
+        return synchronized(tokenLock) {
+            tokenQueue.firstOrNull()
         }
     }
 
     private fun nextTokenOrNull(): String? {
         return synchronized(tokenLock) {
-            tokenOne?.takeIf { it.isNotBlank() } ?: tokenTwo?.takeIf { it.isNotBlank() }
+            tokenQueue.removeFirstOrNull()
         }
     }
 
@@ -133,27 +142,19 @@ class HiLinkClient(
         val headerSingle = response.header("__RequestVerificationToken")?.trim()
 
         if (!headerOne.isNullOrBlank() || !headerTwo.isNullOrBlank()) {
-            synchronized(tokenLock) {
-                if (!headerOne.isNullOrBlank()) {
-                    tokenOne = headerOne
-                    tokenTwo = headerTwo?.takeIf { it.isNotBlank() }
-                } else if (!headerTwo.isNullOrBlank()) {
-                    tokenTwo = headerTwo
-                }
-            }
+            enqueueToken(headerOne)
+            enqueueToken(headerTwo)
         } else if (!headerSingle.isNullOrBlank()) {
-            val parts = headerSingle.split("#", ",")
+            headerSingle.split("#", ",")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-            if (parts.isNotEmpty()) {
-                synchronized(tokenLock) {
-                    tokenOne = parts[0]
-                    if (parts.size > 1) {
-                        tokenTwo = parts[1]
-                    }
-                }
-            }
+                .forEach { enqueueToken(it) }
         }
+    }
+
+    private fun extractSafeTagNames(body: String): String {
+        val keys = HiLinkXmlParser.parseFlatMap(body).keys
+        return if (keys.isEmpty()) "لا توجد وسوم" else keys.joinToString(", ")
     }
 
     private fun ensureLocalWifiReady(host: String) {
@@ -255,9 +256,7 @@ class HiLinkClient(
         val homeResult = runCatching { getRequest(host, "/", token = null) }.getOrNull()
         if (homeResult != null && homeResult.first in 200..299) {
             scrapedTokens = HiLinkXmlParser.parseCsrfTokensFromHtml(homeResult.second)
-            if (scrapedTokens.isNotEmpty()) {
-                setTokens(scrapedTokens.first(), scrapedTokens.getOrNull(1))
-            }
+            scrapedTokens.forEach { enqueueToken(it) }
         }
 
         // Step 2: GET /api/webserver/SesTokInfo using the same CookieJar
@@ -274,18 +273,13 @@ class HiLinkClient(
                     }
                 }
                 if (info.tokInfo.isNotBlank()) {
-                    setTokens(info.tokInfo)
-                    return info.tokInfo
+                    enqueueToken(info.tokInfo)
                 }
             }
         }
 
-        // Use rotated header token or HTML meta token if SesTokInfo omitted TokInfo
-        nextTokenOrNull()?.let { return it }
-        if (scrapedTokens.isNotEmpty()) {
-            setTokens(scrapedTokens.first(), scrapedTokens.getOrNull(1))
-            return scrapedTokens.first()
-        }
+        // Peek without consuming so the next request consumes tokenOne first
+        peekTokenOrNull()?.let { return it }
 
         throw RouterException(
             type = RouterErrorType.TOKEN_ERROR,
@@ -301,7 +295,11 @@ class HiLinkClient(
 
     private fun loginInternal(credentials: RouterCredentials) {
         val normalizedHost = LocalNetworkHelper.normalizeHost(credentials.host)
-        val cleanCreds = credentials.copy(host = normalizedHost, username = credentials.username.trim())
+        val cleanCreds = credentials.copy(
+            host = normalizedHost,
+            username = credentials.username.trim(),
+            password = credentials.password.trim()
+        )
         ensureLocalWifiReady(cleanCreds.host)
 
         try {
@@ -318,9 +316,10 @@ class HiLinkClient(
 
     private fun performLoginAttempt(cleanCreds: RouterCredentials) {
         clearSession()
+        lastChallengeDiagnostic = null
         refreshSessionAndToken(cleanCreds.host)
 
-        // Probe login state & password type (non-fatal if firmware omits it)
+        // Probe login state & password type for diagnostics only (never gate SCRAM on password_type)
         val stateLogin = runCatching {
             val (code, body) = getRequest(cleanCreds.host, "/api/user/state-login")
             if (code in 200..299 && HiLinkXmlParser.parseErrorCode(body) == null) {
@@ -328,25 +327,24 @@ class HiLinkClient(
             } else null
         }.getOrNull()
 
-        val tryScramFirst = stateLogin?.passwordType == null || stateLogin.passwordType == 4
+        lastStatePasswordType = stateLogin?.passwordType?.toString() ?: "غير متاح"
 
-        if (tryScramFirst) {
-            val scramSuccess = attemptScramLogin(cleanCreds)
-            if (scramSuccess) {
-                currentCredentials = cleanCreds
-                loginModeLabel = "SCRAM-SHA-256 (حديث)"
-                return
-            }
+        // Always attempt SCRAM first; fallback to legacy ONLY if challenge_login returns HTTP 404 or 405
+        val scramSupported = attemptScramLogin(cleanCreds)
+        if (scramSupported) {
+            currentCredentials = cleanCreds
+            loginModeLabel = "SCRAM-SHA-256 (حديث) • password_type=$lastStatePasswordType"
+            return
         }
 
-        // Fallback to legacy SHA-256 + Base64 login
+        // Legacy SHA-256 + Base64 login runs strictly when challenge_login returned 404/405
         attemptLegacyLogin(cleanCreds)
         currentCredentials = cleanCreds
-        loginModeLabel = "SHA-256 / Base64 (احتياطي)"
+        loginModeLabel = "SHA-256 / Base64 (احتياطي) • password_type=$lastStatePasswordType"
     }
 
     /**
-     * Returns true on success; throws on credential/auth errors; returns false if firmware does not support SCRAM.
+     * Returns true on success; throws stage-labeled error on any failure; returns false ONLY on HTTP 404/405.
      */
     private fun attemptScramLogin(credentials: RouterCredentials): Boolean {
         val firstNonce = ScramSha256.generateClientNonce()
@@ -359,31 +357,60 @@ class HiLinkClient(
 
         if (challengeCode == 404 || challengeCode == 405) return false
 
+        val safeTags = extractSafeTagNames(challengeBody)
         val challengeErr = HiLinkXmlParser.parseErrorCode(challengeBody)
         if (challengeErr != null) {
-            if (challengeErr == "100002" || challengeErr == "100004") {
-                // Endpoint unsupported on older firmware -> allow legacy fallback
-                return false
-            }
-            throw mapHiLinkError(challengeErr)
+            val base = mapHiLinkError(challengeErr)
+            throw RouterException(
+                type = base.type,
+                message = "[challenge_login] ${base.message} | password_type=$lastStatePasswordType | وسوم الرد: $safeTags",
+                errorCode = challengeErr,
+                cause = base
+            )
+        }
+        if (challengeCode !in 200..299) {
+            throw RouterException(
+                type = RouterErrorType.INVALID_RESPONSE,
+                message = "[challenge_login] استجاب الراوتر بحالة HTTP $challengeCode | password_type=$lastStatePasswordType | وسوم الرد: $safeTags"
+            )
         }
 
-        return finishScramAuth(credentials, firstNonce, challengeBody)
+        return finishScramAuth(credentials, firstNonce, challengeBody, safeTags)
     }
 
     private fun finishScramAuth(
         credentials: RouterCredentials,
         firstNonce: String,
-        challengeBody: String
+        challengeBody: String,
+        safeChallengeTags: String
     ): Boolean {
-        val challenge = HiLinkXmlParser.parseChallengeResponse(challengeBody) ?: return false
-        val scram = ScramSha256.computeClientProof(
-            password = credentials.password,
-            saltHex = challenge.salt,
-            iterations = challenge.iterations,
-            firstNonce = firstNonce,
-            serverNonce = challenge.serverNonce
-        )
+        val challenge = HiLinkXmlParser.parseChallengeResponse(challengeBody)
+            ?: throw RouterException(
+                type = RouterErrorType.INVALID_RESPONSE,
+                message = "[challenge_login] تعذّر تحليل رد التحدي (parseChallengeResponse=null) | password_type=$lastStatePasswordType | وسوم الرد: $safeChallengeTags"
+            )
+
+        val startsWithFirstNonce = challenge.serverNonce.startsWith(firstNonce)
+        lastChallengeDiagnostic =
+            "challenge_login: iterations=${challenge.iterations}, saltLen=${challenge.salt.length}, " +
+                "serverNonceLen=${challenge.serverNonce.length}, startsWithFirstNonce=$startsWithFirstNonce, " +
+                "password_type=$lastStatePasswordType"
+
+        val scram = try {
+            ScramSha256.computeClientProof(
+                password = credentials.password,
+                saltHex = challenge.salt,
+                iterations = challenge.iterations,
+                firstNonce = firstNonce,
+                serverNonce = challenge.serverNonce
+            )
+        } catch (e: Exception) {
+            throw RouterException(
+                type = RouterErrorType.INVALID_RESPONSE,
+                message = "[challenge_login] تعذّر حساب SCRAM من بيانات التحدي | password_type=$lastStatePasswordType | وسوم الرد: $safeChallengeTags",
+                cause = e
+            )
+        }
 
         val authXml = HiLinkXmlParser.buildAuthLoginXml(
             username = credentials.username,
@@ -397,11 +424,19 @@ class HiLinkClient(
         )
 
         val authErr = HiLinkXmlParser.parseErrorCode(authBody)
-        if (authErr != null) throw mapHiLinkError(authErr)
+        if (authErr != null) {
+            val base = mapHiLinkError(authErr)
+            throw RouterException(
+                type = base.type,
+                message = "[authentication_login] ${base.message} | password_type=$lastStatePasswordType | $lastChallengeDiagnostic",
+                errorCode = authErr,
+                cause = base
+            )
+        }
         if (authCode !in 200..299) {
             throw RouterException(
                 type = RouterErrorType.INVALID_RESPONSE,
-                message = "استجاب الراوتر بحالة غير متوقعة ($authCode) أثناء تسجيل الدخول."
+                message = "[authentication_login] استجاب الراوتر بحالة HTTP $authCode | password_type=$lastStatePasswordType"
             )
         }
 
@@ -410,14 +445,14 @@ class HiLinkClient(
         if (!serverSig.isNullOrBlank() && !serverSig.equals(scram.expectedServerSignatureHex, ignoreCase = true)) {
             throw RouterException(
                 type = RouterErrorType.INVALID_CREDENTIALS,
-                message = "تعذّر التحقق من صحة استجابة الراوتر الأمنية (SCRAM)."
+                message = "[authentication_login] تعذّر التحقق من توقيع الخادم الأمني (SCRAM) | password_type=$lastStatePasswordType"
             )
         }
         return true
     }
 
     private fun attemptLegacyLogin(credentials: RouterCredentials) {
-        val token = nextTokenOrNull() ?: refreshSessionAndToken(credentials.host)
+        val token = nextTokenOrNull() ?: refreshSessionAndToken(credentials.host).let { nextTokenOrNull() ?: it }
         val encodedPass = ScramSha256.legacyEncodedPassword(
             username = credentials.username,
             password = credentials.password,
@@ -426,11 +461,19 @@ class HiLinkClient(
         val bodyXml = HiLinkXmlParser.buildLegacyLoginXml(credentials.username, encodedPass)
         val (code, body) = postXmlRequest(credentials.host, "/api/user/login", bodyXml, token)
         val err = HiLinkXmlParser.parseErrorCode(body)
-        if (err != null) throw mapHiLinkError(err)
+        if (err != null) {
+            val base = mapHiLinkError(err)
+            throw RouterException(
+                type = base.type,
+                message = "[legacy_login] ${base.message} | password_type=$lastStatePasswordType",
+                errorCode = err,
+                cause = base
+            )
+        }
         if (code !in 200..299 || !HiLinkXmlParser.isOkResponse(body)) {
             throw RouterException(
                 type = RouterErrorType.INVALID_CREDENTIALS,
-                message = "بيانات الدخول غير صحيحة أو طريقة المصادقة غير مدعومة."
+                message = "[legacy_login] بيانات الدخول غير صحيحة أو طريقة المصادقة غير مدعومة | password_type=$lastStatePasswordType"
             )
         }
     }
@@ -540,6 +583,8 @@ class HiLinkClient(
                 notes.add("تعذّر قراءة قائمة الأجهزة المتصلة.")
                 emptyList()
             }
+
+            lastChallengeDiagnostic?.let { notes.add(0, it) }
 
             DashboardSnapshot(
                 status = networkStatus,
@@ -666,6 +711,8 @@ class HiLinkClient(
         val connectedDevices = if (hostsResult != null) {
             HiLinkXmlParser.parseConnectedDevices(hostsResult.body, localIp, blockedMacSet)
         } else emptyList()
+
+        lastChallengeDiagnostic?.let { notes.add(0, it) }
 
         return DashboardSnapshot(
             status = networkStatus,
