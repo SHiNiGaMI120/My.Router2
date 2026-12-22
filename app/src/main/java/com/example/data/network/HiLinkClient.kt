@@ -717,6 +717,25 @@ class HiLinkClient(
         return parts.joinToString(" | ")
     }
 
+    private fun formatMacFilterDiagnostic(state: MacFilterState, cleanMac: String): String {
+        val ssidSummary = if (state.ssidFilters.isEmpty()) {
+            "لا توجد شبكات SSID"
+        } else {
+            state.ssidFilters.joinToString("، ") { s ->
+                "SSID${s.index}(status=${s.status}, مدخلات=${s.entries.size})"
+            }
+        }
+        val matchingSsids = state.ssidFilters
+            .filter { s -> s.entries.any { it.macAddress.equals(cleanMac, ignoreCase = true) } }
+            .map { it.index }
+        val macPresence = if (matchingSsids.isNotEmpty()) {
+            "MAC موجود في: SSID ${matchingSsids.joinToString(",")}"
+        } else {
+            "MAC غير موجود في أي SSID"
+        }
+        return "الحالة المعاد قراءتها: [$ssidSummary] | $macPresence"
+    }
+
     private fun selectSingleTargetSsid(
         filter: MacFilterState,
         cleanMac: String,
@@ -1212,11 +1231,15 @@ class HiLinkClient(
                 )
             }
 
-            // Stage 3: Re-read blacklist from router to verify persistence
+            // Stage 3: Wait 2 seconds after OK, then re-read blacklist from router to verify persistence
+            var forceStatus2Note: String? = null
             if (!verifyAlreadyDone) {
-                val isNowBlocked: Boolean = try {
-                    val verifiedState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
-                    verifiedState.allBlockedDevices().any {
+                delay(2_000L)
+                var verifiedState: MacFilterState? = null
+                var isNowBlocked: Boolean = try {
+                    val readState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
+                    verifiedState = readState
+                    readState.allBlockedDevices().any {
                         it.macAddress.equals(cleanMac, ignoreCase = true)
                     }
                 } catch (verifyErr: RouterException) {
@@ -1242,8 +1265,78 @@ class HiLinkClient(
                     )
                 }
 
+                // If target SSID's WifiMacFilterStatus is not 2 on block, retry once explicitly setting it to 2
+                val targetSsidAfterRead = verifiedState?.ssidFilters?.firstOrNull { it.index == selectedSsidIndex }
+                var retryDetail: String? = null
+                if (block && verifiedState != null && targetSsidAfterRead != null &&
+                    targetSsidAfterRead.status != MacFilterState.BLACKLIST_STATUS
+                ) {
+                    val rawForRetry = verifiedState.rawXml.ifBlank { currentFilter.rawXml }
+                    if (rawForRetry.isNotBlank() && !selectedSsidIndex.isNullOrBlank()) {
+                        val patchedRetry = HiLinkXmlParser.patchRawMacFilterXml(
+                            rawXml = rawForRetry,
+                            targetSsidIndex = selectedSsidIndex,
+                            targetMac = cleanMac,
+                            targetHostName = hostName,
+                            block = true
+                        )
+                        val origin = baseUrl(creds.host)
+                        val macHeaders = mapOf(
+                            "Referer" to "$origin/",
+                            "Origin" to origin,
+                            "Connection" to "close"
+                        )
+                        try {
+                            val retryToken = fetchFreshSesTokToken(creds.host)
+                            val (retryCode, retryBody) = try {
+                                postXmlRequest(
+                                    host = creds.host,
+                                    path = endpoint,
+                                    xmlBody = patchedRetry,
+                                    token = retryToken,
+                                    extraHeaders = macHeaders
+                                )
+                            } catch (bpErr: RouterException) {
+                                if (!isBrokenPipe(bpErr)) throw bpErr
+                                client.connectionPool.evictAll()
+                                delay(700L)
+                                val bpToken = fetchFreshSesTokToken(creds.host)
+                                postXmlRequest(
+                                    host = creds.host,
+                                    path = endpoint,
+                                    xmlBody = patchedRetry,
+                                    token = bpToken,
+                                    extraHeaders = macHeaders
+                                )
+                            }
+                            val retryErrCode = HiLinkXmlParser.parseErrorCode(retryBody)
+                            lastHttpCode = retryCode
+                            lastErrCode = retryErrCode
+                            retryDetail = "إعادة الإرسال بضبط status=2 صراحة (بدل ${targetSsidAfterRead.status}): HTTP=$retryCode${retryErrCode?.let { ", كود=$it" } ?: ""}"
+                            delay(2_000L)
+                            val reReadState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
+                            verifiedState = reReadState
+                            isNowBlocked = reReadState.allBlockedDevices().any {
+                                it.macAddress.equals(cleanMac, ignoreCase = true)
+                            }
+                            forceStatus2Note = retryDetail
+                        } catch (retryEx: Exception) {
+                            retryDetail = "فشلت إعادة الإرسال بضبط status=2 صراحة (بدل ${targetSsidAfterRead.status}): ${formatExceptionDetail(retryEx)}"
+                        }
+                    }
+                }
+
                 if (isNowBlocked != block) {
                     val actionWord = if (block) "إضافة الجهاز إلى" else "إزالة الجهاز من"
+                    val diagSummary = verifiedState?.let { formatMacFilterDiagnostic(it, cleanMac) }
+                        ?: "تعذّر تحليل الرد المعاد قراءته"
+                    val fullDetail = buildString {
+                        append("أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر")
+                        if (!retryDetail.isNullOrBlank()) {
+                            append(" | ").append(retryDetail)
+                        }
+                        append(" | ").append(diagSummary)
+                    }
                     throw RouterException(
                         type = RouterErrorType.API_ERROR,
                         message = buildMacStageError(
@@ -1251,7 +1344,7 @@ class HiLinkClient(
                             endpoint = endpoint,
                             httpCode = lastHttpCode,
                             errorCode = lastErrCode,
-                            detail = "أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر",
+                            detail = fullDetail,
                             ssidCount = appliedSsidCount,
                             ssidIndex = selectedSsidIndex,
                             payloadBytes = payloadBytes
@@ -1261,7 +1354,7 @@ class HiLinkClient(
             }
 
             val snapshot = fetchDashboardSnapshotInternal(creds)
-            val preNotes = listOfNotNull(payloadSizeNote, verifiedAfterDropNote)
+            val preNotes = listOfNotNull(payloadSizeNote, verifiedAfterDropNote, forceStatus2Note)
             val updatedNotes = if (preNotes.isNotEmpty()) {
                 preNotes + snapshot.diagnostics.notes
             } else {
