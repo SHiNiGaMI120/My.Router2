@@ -931,29 +931,45 @@ class HiLinkClient(
                 currentFilter
             } else null
 
-            // Prefer legacy endpoint with exact legacy single-SSID format; fall back to -ex ONLY on HTTP 404/405
-            val endpointsToTry = listOf(MAC_FILTER_LEGACY_ENDPOINT, MAC_FILTER_EX_ENDPOINT)
+            // On block: use single-device endpoint /api/wlan/mac-filter strictly (no fallback to old endpoints on error).
+            // On unblock: keep existing multi-macfilter endpoints.
+            val endpointsToTry = if (block) {
+                listOf(MAC_FILTER_SINGLE_ENDPOINT)
+            } else {
+                listOf(MAC_FILTER_LEGACY_ENDPOINT, MAC_FILTER_EX_ENDPOINT)
+            }
 
             var triggerReloginRetry = false
             for ((idx, targetEndpoint) in endpointsToTry.withIndex()) {
                 if (idx > 0 && lastHttpCode != 404 && lastHttpCode != 405) break
 
                 endpoint = targetEndpoint
-                val selectedBaseTarget = selectSingleTargetSsid(
-                    filter = currentFilter,
-                    cleanMac = cleanMac,
-                    block = block,
-                    targetSsid = targetSsid,
-                    targetBand = targetBand,
-                    targetSsidIndices = targetSsidIndices
-                )
-                selectedSsidIndex = selectedBaseTarget.index
-                appliedSsidCount = 1
+                val selectedBaseTarget = if (targetEndpoint == MAC_FILTER_SINGLE_ENDPOINT) {
+                    null
+                } else {
+                    selectSingleTargetSsid(
+                        filter = currentFilter,
+                        cleanMac = cleanMac,
+                        block = block,
+                        targetSsid = targetSsid,
+                        targetBand = targetBand,
+                        targetSsidIndices = targetSsidIndices
+                    )
+                }
+                selectedSsidIndex = selectedBaseTarget?.index
+                appliedSsidCount = if (targetEndpoint == MAC_FILTER_SINGLE_ENDPOINT) null else 1
 
                 val payload: String
                 val rawBytes: Int
 
-                if (targetEndpoint == MAC_FILTER_LEGACY_ENDPOINT) {
+                if (targetEndpoint == MAC_FILTER_SINGLE_ENDPOINT) {
+                    payload = HiLinkXmlParser.buildSingleMacFilterXml(
+                        targetHostName = hostName,
+                        targetMac = cleanMac
+                    )
+                    rawBytes = payload.toByteArray(Charsets.UTF_8).size
+                } else if (targetEndpoint == MAC_FILTER_LEGACY_ENDPOINT) {
+                    val baseSsid = selectedBaseTarget!!
                     // Read legacy endpoint first when Stage 1 came from -ex so we preserve exact slot count and existing entries
                     val legacyState: MacFilterState? = if (currentFilter.endpointUsed == MAC_FILTER_LEGACY_ENDPOINT) {
                         currentFilter
@@ -985,15 +1001,15 @@ class HiLinkClient(
                         } else null
                     }
 
-                    val legacySsid = legacyState?.ssidFilters?.firstOrNull { it.index == selectedBaseTarget.index }
+                    val legacySsid = legacyState?.ssidFilters?.firstOrNull { it.index == baseSsid.index }
                     val mergedEntries = (
-                        (legacySsid?.entries.orEmpty()) + selectedBaseTarget.entries
+                        (legacySsid?.entries.orEmpty()) + baseSsid.entries
                         ).distinctBy { it.macAddress.uppercase() }
-                    val targetForLegacy = (legacySsid ?: selectedBaseTarget).copy(
-                        index = selectedBaseTarget.index,
+                    val targetForLegacy = (legacySsid ?: baseSsid).copy(
+                        index = baseSsid.index,
                         entries = mergedEntries
                     )
-                    lastLegacySlotCount = maxOf(legacySsid?.macSlotCount ?: 0, selectedBaseTarget.macSlotCount)
+                    lastLegacySlotCount = maxOf(legacySsid?.macSlotCount ?: 0, baseSsid.macSlotCount)
                         .takeIf { it > 0 }
                     payload = HiLinkXmlParser.buildLegacySingleSsidMacFilterXml(
                         ssid = targetForLegacy,
@@ -1020,6 +1036,7 @@ class HiLinkClient(
                     }
                 } else {
                     // MAC_FILTER_EX_ENDPOINT: strictly require raw -ex XML (never send legacy body to -ex)
+                    val baseSsid = selectedBaseTarget!!
                     val exFilter = initialExFilter ?: run {
                         val exRead = runCatching {
                             fetchMacFilterSingleEndpoint(creds.host, MAC_FILTER_EX_ENDPOINT)
@@ -1048,7 +1065,7 @@ class HiLinkClient(
                     }
                     payload = HiLinkXmlParser.patchRawMacFilterXml(
                         rawXml = exRaw,
-                        targetSsidIndex = selectedBaseTarget.index,
+                        targetSsidIndex = baseSsid.index,
                         targetMac = cleanMac,
                         targetHostName = hostName,
                         block = block
@@ -1057,8 +1074,9 @@ class HiLinkClient(
                 }
 
                 payloadBytes = payload.toByteArray(Charsets.UTF_8).size
-                payloadSizeNote = "حجم جسم طلب الحظر ($endpoint | SSID=$selectedSsidIndex): $payloadBytes بايت (الأصلي: $rawBytes بايت)"
-                onBeforeSendPayload?.invoke(selectedBaseTarget.index, payloadBytes, rawBytes)
+                val targetLabel = selectedSsidIndex ?: "mac-filter"
+                payloadSizeNote = "حجم جسم طلب الحظر ($endpoint | $targetLabel): $payloadBytes بايت (الأصلي: $rawBytes بايت)"
+                onBeforeSendPayload?.invoke(targetLabel, payloadBytes, rawBytes)
 
                 val token = try {
                     fetchFreshSesTokToken(creds.host)
@@ -1301,7 +1319,20 @@ class HiLinkClient(
                 delay(2_000L)
                 var verifiedState: MacFilterState? = null
                 var isNowBlocked: Boolean = try {
-                    val readState = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
+                    val readState = if (endpoint == MAC_FILTER_SINGLE_ENDPOINT) {
+                        val exResp = fetchMacFilterSingleEndpoint(creds.host, MAC_FILTER_EX_ENDPOINT)
+                            ?: throw RouterException(
+                                type = RouterErrorType.API_ERROR,
+                                message = "تعذّر إعادة قراءة قائمة الحظر من $MAC_FILTER_EX_ENDPOINT"
+                            )
+                        HiLinkXmlParser.parseMacFilterState(
+                            xml = exResp.body,
+                            endpointUsed = MAC_FILTER_EX_ENDPOINT,
+                            usedFallback = false
+                        )
+                    } else {
+                        fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
+                    }
                     verifiedState = readState
                     readState.allBlockedDevices().any {
                         it.macAddress.equals(cleanMac, ignoreCase = true)
@@ -1330,10 +1361,11 @@ class HiLinkClient(
                 }
 
                 // If target SSID's WifiMacFilterStatus is not 2 on block, retry once explicitly setting it to 2
-                // using the EXACT XML format matching the endpoint (never cross-sending -ex and legacy formats).
+                // using the EXACT XML format matching the endpoint (never fall back from mac-filter to old endpoints).
                 val targetSsidAfterRead = verifiedState?.ssidFilters?.firstOrNull { it.index == selectedSsidIndex }
                 var retryDetail: String? = null
-                if (block && verifiedState != null && targetSsidAfterRead != null &&
+                if (endpoint != MAC_FILTER_SINGLE_ENDPOINT &&
+                    block && verifiedState != null && targetSsidAfterRead != null &&
                     targetSsidAfterRead.status != MacFilterState.BLACKLIST_STATUS &&
                     !selectedSsidIndex.isNullOrBlank()
                 ) {
@@ -1694,6 +1726,7 @@ class HiLinkClient(
     }
 
     companion object {
+        private const val MAC_FILTER_SINGLE_ENDPOINT = "/api/wlan/mac-filter"
         private const val MAC_FILTER_EX_ENDPOINT = "/api/wlan/multi-macfilter-settings-ex"
         private const val MAC_FILTER_LEGACY_ENDPOINT = "/api/wlan/multi-macfilter-settings"
     }

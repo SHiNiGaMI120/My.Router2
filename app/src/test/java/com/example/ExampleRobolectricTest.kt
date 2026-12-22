@@ -399,4 +399,16 @@ class ExampleRobolectricTest {
     assertEquals(expected, payload)
     assertFalse(HiLinkXmlParser.isExMacFilterXml(payload))
   }
+
+  @Test
+  fun `buildSingleMacFilterXml produces exact single mac-filter request body`() {
+    val payload = HiLinkXmlParser.buildSingleMacFilterXml(
+      targetHostName = "MyPhone",
+      targetMac = "aa:bb:cc:dd:ee:ff"
+    )
+    assertEquals(
+      """<?xml version="1.0" encoding="UTF-8"?><request><wifihostname>MyPhone</wifihostname><WifiMacFilterMac>AA:BB:CC:DD:EE:FF</WifiMacFilterMac></request>""",
+      payload
+    )
+  }
 }

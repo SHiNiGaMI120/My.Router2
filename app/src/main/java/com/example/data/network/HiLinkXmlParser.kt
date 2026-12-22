@@ -1052,6 +1052,19 @@ object HiLinkXmlParser {
         return sb.toString()
     }
 
+    /**
+     * Builds the single-device MAC filter XML body for /api/wlan/mac-filter:
+     * <request><wifihostname>...</wifihostname><WifiMacFilterMac>...</WifiMacFilterMac></request>
+     */
+    fun buildSingleMacFilterXml(
+        targetHostName: String,
+        targetMac: String
+    ): String {
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        return """<?xml version="1.0" encoding="UTF-8"?><request><wifihostname>${escapeXml(cleanHostName)}</wifihostname><WifiMacFilterMac>${escapeXml(normalizedMac)}</WifiMacFilterMac></request>"""
+    }
+
     private fun appendSsidBodyPreservingOrder(
         sb: StringBuilder,
         ssid: SsidMacFilter,
