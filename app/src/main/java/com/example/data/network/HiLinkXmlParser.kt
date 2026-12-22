@@ -735,7 +735,8 @@ object HiLinkXmlParser {
             usedFallbackEndpoint = usedFallback,
             parseComplete = true,
             parseError = null,
-            isFlatResponse = isFlat
+            isFlatResponse = isFlat,
+            rawXml = xml
         )
     }
 
@@ -1098,6 +1099,223 @@ object HiLinkXmlParser {
             sb.append("</Ssids></request>")
         }
         return sb.toString()
+    }
+
+    /**
+     * Patches the EXACT raw XML returned by multi-macfilter-settings(-ex) verbatim:
+     * - Preserves every field, empty slot, tag casing, whitespace, and every other <Ssid> block byte-for-byte.
+     * - Converts root <response> tag to <request>.
+     * - Inside ONLY the target <Ssid> block:
+     *   - On block: sets WifiMacFilterStatus to 2 and inserts MAC into the FIRST empty slot.
+     *   - On unblock: clears/removes matching MAC while keeping the rest of the XML untouched.
+     */
+    fun patchRawMacFilterXml(
+        rawXml: String,
+        targetSsidIndex: String,
+        targetMac: String,
+        targetHostName: String,
+        block: Boolean
+    ): String {
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+
+        val responseOpenRegex = Regex("""<\s*response(\b[^>]*)>""", RegexOption.IGNORE_CASE)
+        val responseCloseRegex = Regex("""<\s*/\s*response\s*>""", RegexOption.IGNORE_CASE)
+        var result = responseOpenRegex.find(rawXml)?.let { m ->
+            rawXml.replaceRange(m.range, "<request${m.groupValues[1]}>")
+        } ?: rawXml
+        result = responseCloseRegex.find(result)?.let { m ->
+            result.replaceRange(m.range, "</request>")
+        } ?: result
+
+        val ssidBlockRegex = Regex(
+            """(<\s*Ssid\b[^>]*>)([\s\S]*?)(<\s*/\s*Ssid\s*>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val ssidMatches = ssidBlockRegex.findAll(result).toList()
+
+        if (ssidMatches.isEmpty()) {
+            return patchSingleSsidFragment(result, normalizedMac, cleanHostName, block)
+        }
+
+        val indexRegex = Regex("""<\s*Index\s*>([\s\S]*?)<\s*/\s*Index\s*>""", RegexOption.IGNORE_CASE)
+        var patched = false
+        val sb = StringBuilder(result.length + 128)
+        var cursor = 0
+
+        for (match in ssidMatches) {
+            val openTag = match.groupValues[1]
+            val inner = match.groupValues[2]
+            val closeTag = match.groupValues[3]
+            val idxValue = indexRegex.find(inner)?.groupValues?.get(1)?.trim()
+
+            sb.append(result, cursor, match.range.first)
+            if (!patched && idxValue == targetSsidIndex) {
+                patched = true
+                sb.append(openTag)
+                sb.append(patchSingleSsidFragment(inner, normalizedMac, cleanHostName, block))
+                sb.append(closeTag)
+            } else {
+                sb.append(match.value)
+            }
+            cursor = match.range.last + 1
+        }
+        sb.append(result, cursor, result.length)
+        return sb.toString()
+    }
+
+    private fun patchSingleSsidFragment(
+        fragment: String,
+        normalizedMac: String,
+        cleanHostName: String,
+        block: Boolean
+    ): String {
+        var out = fragment
+
+        // 1. On block, switch ONLY this target SSID's WifiMacFilterStatus to 2 (blacklist)
+        if (block) {
+            val statusPaired = Regex("""(<\s*(WifiMacFilterStatus)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""", RegexOption.IGNORE_CASE)
+            val statusSelfClosing = Regex("""<\s*(WifiMacFilterStatus)\s*/>""", RegexOption.IGNORE_CASE)
+            val pairedStatusMatch = statusPaired.find(out)
+            val selfStatusMatch = if (pairedStatusMatch == null) statusSelfClosing.find(out) else null
+            out = when {
+                pairedStatusMatch != null -> out.replaceRange(
+                    pairedStatusMatch.range,
+                    "${pairedStatusMatch.groupValues[1]}2${pairedStatusMatch.groupValues[4]}"
+                )
+                selfStatusMatch != null -> {
+                    val tag = selfStatusMatch.groupValues[1]
+                    out.replaceRange(selfStatusMatch.range, "<$tag>2</$tag>")
+                }
+                else -> out
+            }
+        }
+
+        // 2. Patch indexed WifiMacFilterMacN / wifihostnameN slots in-place when present
+        val macSlotRegex = Regex(
+            """<\s*(WifiMacFilterMac(\d+))\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val macSlotMatches = macSlotRegex.findAll(out).toList()
+        if (macSlotMatches.isNotEmpty()) {
+            val existingMatch = macSlotMatches.firstOrNull {
+                it.groupValues[3].trim().equals(normalizedMac, ignoreCase = true)
+            }
+            if (block) {
+                if (existingMatch != null) return out
+                val firstEmpty = macSlotMatches.firstOrNull {
+                    it.groupValues[3].trim().isEmpty()
+                }
+                if (firstEmpty != null) {
+                    val tag = firstEmpty.groupValues[1]
+                    val slotNum = firstEmpty.groupValues[2]
+                    out = out.replaceRange(firstEmpty.range, "<$tag>${escapeXml(normalizedMac)}</$tag>")
+                    out = patchMatchingHostSlot(out, slotNum, cleanHostName, clear = false)
+                }
+                return out
+            } else {
+                var clearedOut = out
+                // Clear in reverse range order so indices stay valid
+                macSlotMatches.filter {
+                    it.groupValues[3].trim().equals(normalizedMac, ignoreCase = true)
+                }.sortedByDescending { it.range.first }.forEach { match ->
+                    val tag = match.groupValues[1]
+                    val slotNum = match.groupValues[2]
+                    clearedOut = clearedOut.replaceRange(match.range, "<$tag></$tag>")
+                    clearedOut = patchMatchingHostSlot(clearedOut, slotNum, "", clear = true)
+                }
+                return clearedOut
+            }
+        }
+
+        // 3. Patch nested <macfilters>...</macfilters> or <macfilters/> in-place (-ex format)
+        val itemRegex = Regex("""<\s*(macfilter)\s*>([\s\S]*?)<\s*/\s*\1\s*>""", RegexOption.IGNORE_CASE)
+        val valRegex = Regex("""<\s*(value|mac)\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""", RegexOption.IGNORE_CASE)
+        val hostRegex = Regex("""<\s*(hostname)\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""", RegexOption.IGNORE_CASE)
+
+        val macfiltersPaired = Regex("""(<\s*(macfilters)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""", RegexOption.IGNORE_CASE)
+        val macfiltersSelfClosing = Regex("""<\s*(macfilters)\s*/>""", RegexOption.IGNORE_CASE)
+
+        val pairedMatch = macfiltersPaired.find(out)
+        if (pairedMatch != null) {
+            val openTag = pairedMatch.groupValues[1]
+            val inner = pairedMatch.groupValues[3]
+            val closeTag = pairedMatch.groupValues[4]
+            val items = itemRegex.findAll(inner).toList()
+            val itemTag = items.firstOrNull()?.groupValues?.get(1) ?: "macfilter"
+            val valTag = items.firstOrNull()?.let { valRegex.find(it.groupValues[2])?.groupValues?.get(1) } ?: "value"
+            val hostTag = items.firstOrNull()?.let { hostRegex.find(it.groupValues[2])?.groupValues?.get(1) } ?: "hostname"
+
+            if (block) {
+                val alreadyPresent = items.any {
+                    valRegex.find(it.groupValues[2])?.groupValues?.get(2)?.trim()
+                        ?.equals(normalizedMac, ignoreCase = true) == true
+                }
+                if (alreadyPresent) return out
+
+                val emptyItem = items.firstOrNull {
+                    valRegex.find(it.groupValues[2])?.groupValues?.get(2)?.trim().isNullOrEmpty()
+                }
+                val newInner = if (emptyItem != null) {
+                    var itemContent = emptyItem.groupValues[2]
+                    val vm = valRegex.find(itemContent)
+                    if (vm != null) {
+                        val vt = vm.groupValues[1]
+                        itemContent = itemContent.replaceRange(vm.range, "<$vt>${escapeXml(normalizedMac)}</$vt>")
+                    }
+                    val hm = hostRegex.find(itemContent)
+                    if (hm != null) {
+                        val ht = hm.groupValues[1]
+                        itemContent = itemContent.replaceRange(hm.range, "<$ht>${escapeXml(cleanHostName)}</$ht>")
+                    }
+                    inner.replaceRange(emptyItem.range, "<${emptyItem.groupValues[1]}>$itemContent</${emptyItem.groupValues[1]}>")
+                } else {
+                    val newEntry = "<$itemTag><$valTag>${escapeXml(normalizedMac)}</$valTag><$hostTag>${escapeXml(cleanHostName)}</$hostTag></$itemTag>"
+                    inner + newEntry
+                }
+                return out.replaceRange(pairedMatch.range, "$openTag$newInner$closeTag")
+            } else {
+                var newInner = inner
+                items.filter {
+                    valRegex.find(it.groupValues[2])?.groupValues?.get(2)?.trim()
+                        ?.equals(normalizedMac, ignoreCase = true) == true
+                }.sortedByDescending { it.range.first }.forEach { m ->
+                    newInner = newInner.replaceRange(m.range, "")
+                }
+                return out.replaceRange(pairedMatch.range, "$openTag$newInner$closeTag")
+            }
+        }
+
+        val selfMatch = macfiltersSelfClosing.find(out)
+        if (selfMatch != null && block) {
+            val tag = selfMatch.groupValues[1]
+            val newBlock = "<$tag><macfilter><value>${escapeXml(normalizedMac)}</value><hostname>${escapeXml(cleanHostName)}</hostname></macfilter></$tag>"
+            return out.replaceRange(selfMatch.range, newBlock)
+        }
+
+        return out
+    }
+
+    private fun patchMatchingHostSlot(
+        fragment: String,
+        slotNum: String,
+        hostName: String,
+        clear: Boolean
+    ): String {
+        val hostRegex = Regex(
+            """<\s*(wifihostname${Regex.escape(slotNum)})\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""",
+            RegexOption.IGNORE_CASE
+        )
+        val match = hostRegex.find(fragment) ?: return fragment
+        val tag = match.groupValues[1]
+        val existing = match.groupValues[2].trim()
+        return if (clear) {
+            fragment.replaceRange(match.range, "<$tag></$tag>")
+        } else if (existing.isEmpty()) {
+            fragment.replaceRange(match.range, "<$tag>${escapeXml(hostName)}</$tag>")
+        } else {
+            fragment
+        }
     }
 
     fun buildChallengeLoginXml(username: String, firstNonce: String): String {

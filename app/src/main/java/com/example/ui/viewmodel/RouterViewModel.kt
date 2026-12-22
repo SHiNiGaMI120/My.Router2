@@ -494,7 +494,17 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     block = block,
                     targetSsid = targetSsid,
                     targetBand = targetBand,
-                    targetSsidIndices = targetSsidIndices
+                    targetSsidIndices = targetSsidIndices,
+                    onBeforeSendPayload = { ssidIndex, payloadBytes, rawBytes ->
+                        _uiState.update {
+                            it.copy(
+                                feedbackBanner = FeedbackBanner(
+                                    message = "جارٍ إرسال التعديل لـ SSID=$ssidIndex • حجم الطلب: $payloadBytes بايت (الأصلي: $rawBytes بايت)",
+                                    isError = false
+                                )
+                            )
+                        }
+                    }
                 )
                 _uiState.update {
                     it.copy(

@@ -166,7 +166,8 @@ data class MacFilterState(
     val usedFallbackEndpoint: Boolean = false,
     val parseComplete: Boolean = true,
     val parseError: String? = null,
-    val isFlatResponse: Boolean = false
+    val isFlatResponse: Boolean = false,
+    val rawXml: String = ""
 ) {
     fun allBlockedDevices(): List<BlockedDevice> {
         val byMac = linkedMapOf<String, Pair<String, MutableList<String>>>()

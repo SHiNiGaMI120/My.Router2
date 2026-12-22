@@ -786,7 +786,8 @@ class HiLinkClient(
         block: Boolean,
         targetSsid: String? = null,
         targetBand: WifiBand? = null,
-        targetSsidIndices: List<String> = emptyList()
+        targetSsidIndices: List<String> = emptyList(),
+        onBeforeSendPayload: ((ssidIndex: String, payloadBytes: Int, rawBytes: Int) -> Unit)? = null
     ): DashboardSnapshot = withContext(Dispatchers.IO) {
         val creds = currentCredentials ?: throw RouterException(
             type = RouterErrorType.SESSION_EXPIRED,
@@ -813,6 +814,7 @@ class HiLinkClient(
             var lastHttpCode: Int? = null
             var lastErrCode: String? = null
             var verifiedAfterDropNote: String? = null
+            var payloadSizeNote: String? = null
 
             // Stage 1: Read current MAC filter state
             var currentFilter: MacFilterState = try {
@@ -924,14 +926,32 @@ class HiLinkClient(
                 selectedSsidIndex = targetSsidFilter.index
                 appliedSsidCount = 1
 
-                val payload = HiLinkXmlParser.buildUpdatedMacFilterXmlForSingleSsid(
-                    ssid = targetSsidFilter,
-                    isFlatResponse = currentFilter.isFlatResponse,
+                val rawXml = currentFilter.rawXml
+                if (rawXml.isBlank()) {
+                    throw RouterException(
+                        type = RouterErrorType.INVALID_RESPONSE,
+                        message = buildMacStageError(
+                            stage = "بناء الطلب",
+                            endpoint = endpoint,
+                            httpCode = lastHttpCode,
+                            errorCode = lastErrCode,
+                            detail = "النص الأصلي XML لقائمة الحظر غير متاح، أُلغي الإرسال لحماية الإعدادات.",
+                            ssidIndex = selectedSsidIndex
+                        )
+                    )
+                }
+
+                val payload = HiLinkXmlParser.patchRawMacFilterXml(
+                    rawXml = rawXml,
+                    targetSsidIndex = targetSsidFilter.index,
                     targetMac = cleanMac,
                     targetHostName = hostName,
                     block = block
                 )
+                val rawBytes = rawXml.toByteArray(Charsets.UTF_8).size
                 payloadBytes = payload.toByteArray(Charsets.UTF_8).size
+                payloadSizeNote = "حجم جسم طلب الحظر (SSID=$selectedSsidIndex): $payloadBytes بايت (الأصلي: $rawBytes بايت)"
+                onBeforeSendPayload?.invoke(targetSsidFilter.index, payloadBytes, rawBytes)
 
                 val token = try {
                     nextTokenOrNull() ?: fetchFreshSesTokToken(creds.host)
@@ -1194,8 +1214,9 @@ class HiLinkClient(
             }
 
             val snapshot = fetchDashboardSnapshotInternal(creds)
-            val updatedNotes = if (verifiedAfterDropNote != null) {
-                listOf(verifiedAfterDropNote) + snapshot.diagnostics.notes
+            val preNotes = listOfNotNull(payloadSizeNote, verifiedAfterDropNote)
+            val updatedNotes = if (preNotes.isNotEmpty()) {
+                preNotes + snapshot.diagnostics.notes
             } else {
                 snapshot.diagnostics.notes
             }

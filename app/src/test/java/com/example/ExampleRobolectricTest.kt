@@ -308,4 +308,36 @@ class ExampleRobolectricTest {
     assertEquals(com.example.data.model.WifiBand.UNKNOWN, devices[0].band)
     assertNull(devices[0].associatedTimeSeconds)
   }
+
+  @Test
+  fun `patchRawMacFilterXml keeps all fields order empty slots and other ssids verbatim`() {
+    val rawLegacy = """<?xml version="1.0" encoding="UTF-8"?><response><Ssids><Ssid><Index>0</Index><ExtraA>keep0</ExtraA><WifiMacFilterStatus>0</WifiMacFilterStatus><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><WifiMacFilterMac1></WifiMacFilterMac1><WifiMacFilterMac2></WifiMacFilterMac2><wifihostname0>Phone1</wifihostname0><wifihostname1></wifihostname1><wifihostname2></wifihostname2><ExtraZ>end0</ExtraZ></Ssid><Ssid><Index>1</Index><ExtraA>keep1</ExtraA><WifiMacFilterStatus>0</WifiMacFilterStatus><WifiMacFilterMac0></WifiMacFilterMac0><wifihostname0></wifihostname0></Ssid></Ssids></response>"""
+    val patched = HiLinkXmlParser.patchRawMacFilterXml(
+      rawXml = rawLegacy,
+      targetSsidIndex = "0",
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "GuestPhone",
+      block = true
+    )
+
+    assertTrue(patched.startsWith("""<?xml version="1.0" encoding="UTF-8"?><request><Ssids>"""))
+    assertTrue(patched.endsWith("</Ssids></request>"))
+    // Target SSID 0 switched to blacklist (2) and inserted in first empty slot (Mac1/hostname1)
+    assertTrue(patched.contains("<Index>0</Index><ExtraA>keep0</ExtraA><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+    assertTrue(patched.contains("<WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><WifiMacFilterMac1>11:22:33:44:55:66</WifiMacFilterMac1><WifiMacFilterMac2></WifiMacFilterMac2>"))
+    assertTrue(patched.contains("<wifihostname0>Phone1</wifihostname0><wifihostname1>GuestPhone</wifihostname1><wifihostname2></wifihostname2><ExtraZ>end0</ExtraZ>"))
+    // Untouched SSID 1 preserved byte-for-byte
+    assertTrue(patched.contains("<Ssid><Index>1</Index><ExtraA>keep1</ExtraA><WifiMacFilterStatus>0</WifiMacFilterStatus><WifiMacFilterMac0></WifiMacFilterMac0><wifihostname0></wifihostname0></Ssid>"))
+
+    val rawEx = """<response><Ssids><Ssid><Index>0</Index><macfilterimmediatework>1</macfilterimmediatework><WifiMacFilterStatus>0</WifiMacFilterStatus><macfilters/></Ssid><Ssid><Index>1</Index><WifiMacFilterStatus>1</WifiMacFilterStatus><macfilters><macfilter><value>AA:AA:AA:AA:AA:AA</value><hostname>KeepMe</hostname></macfilter></macfilters></Ssid></Ssids></response>"""
+    val patchedEx = HiLinkXmlParser.patchRawMacFilterXml(
+      rawXml = rawEx,
+      targetSsidIndex = "0",
+      targetMac = "22:33:44:55:66:77",
+      targetHostName = "Tablet",
+      block = true
+    )
+    assertTrue(patchedEx.contains("<Index>0</Index><macfilterimmediatework>1</macfilterimmediatework><WifiMacFilterStatus>2</WifiMacFilterStatus><macfilters><macfilter><value>22:33:44:55:66:77</value><hostname>Tablet</hostname></macfilter></macfilters>"))
+    assertTrue(patchedEx.contains("<Ssid><Index>1</Index><WifiMacFilterStatus>1</WifiMacFilterStatus><macfilters><macfilter><value>AA:AA:AA:AA:AA:AA</value><hostname>KeepMe</hostname></macfilter></macfilters></Ssid>"))
+  }
 }
