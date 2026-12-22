@@ -345,8 +345,13 @@ fun DashboardScreen(
                             tint = OrangePrimary,
                             modifier = Modifier.size(22.dp)
                         )
+                        val trafficTitleRes = when {
+                            !traffic.isAvailable -> R.string.section_traffic
+                            traffic.isMonthly -> R.string.section_traffic_monthly
+                            else -> R.string.section_traffic_cumulative
+                        }
                         Text(
-                            text = stringResource(R.string.section_traffic),
+                            text = stringResource(trafficTitleRes),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )

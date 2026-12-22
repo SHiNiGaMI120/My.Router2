@@ -222,6 +222,27 @@ object HiLinkXmlParser {
             currentConnectSeconds = currTime,
             downloadRateBps = downRate,
             uploadRateBps = upRate,
+            isMonthly = false,
+            isAvailable = hasAny
+        )
+    }
+
+    fun parseMonthStatistics(xml: String): TrafficStats {
+        val flat = parseFlatMap(xml)
+        if (flat.isEmpty()) return TrafficStats(isAvailable = false)
+        val monthDown = flat["CurrentMonthDownload"]?.toLongOrNull() ?: 0L
+        val monthUp = flat["CurrentMonthUpload"]?.toLongOrNull() ?: 0L
+        val monthDuration = (flat["MonthDuration"] ?: flat["CurrentConnectTime"])
+            ?.toLongOrNull() ?: 0L
+        val hasAny = flat.containsKey("CurrentMonthDownload") ||
+            flat.containsKey("CurrentMonthUpload")
+        return TrafficStats(
+            currentDownloadBytes = monthDown,
+            currentUploadBytes = monthUp,
+            totalDownloadBytes = monthDown,
+            totalUploadBytes = monthUp,
+            currentConnectSeconds = monthDuration,
+            isMonthly = true,
             isAvailable = hasAny
         )
     }

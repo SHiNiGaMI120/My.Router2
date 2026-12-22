@@ -36,6 +36,8 @@
     <string name="label_connected_devices">الأجهزة المتصلة</string>
     <string name="label_blocked_devices">الأجهزة المحظورة</string>
     <string name="section_traffic">استهلاك البيانات</string>
+    <string name="section_traffic_monthly">استهلاك الشهر</string>
+    <string name="section_traffic_cumulative">إجمالي متراكم منذ آخر إعادة ضبط</string>
     <string name="label_download">التحميل</string>
     <string name="label_upload">الرفع</string>
     <string name="label_total">الإجمالي</string>

@@ -57,6 +57,7 @@ data class TrafficStats(
     val currentConnectSeconds: Long = 0L,
     val downloadRateBps: Long = 0L,
     val uploadRateBps: Long = 0L,
+    val isMonthly: Boolean = false,
     val isAvailable: Boolean = false
 )
 

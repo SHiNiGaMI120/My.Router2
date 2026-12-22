@@ -567,17 +567,8 @@ class HiLinkClient(
                 NetworkStatus()
             }
 
-            // 2. Traffic statistics (optional)
-            val trafficRes = runCatching {
-                val (c, b) = getRequest(creds.host, "/api/monitoring/traffic-statistics")
-                if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
-            }.getOrNull()
-            val traffic = if (trafficRes != null) {
-                HiLinkXmlParser.parseTrafficStats(trafficRes)
-            } else {
-                notes.add("إحصائيات الاستهلاك غير متاحة في هذا الفيرموير.")
-                TrafficStats(isAvailable = false)
-            }
+            // 2. Traffic statistics: prefer monthly stats, fall back to cumulative traffic-statistics
+            val (traffic, trafficEndpoint) = fetchTrafficStats(creds.host, notes)
 
             // 3. MAC filter blacklist state
             val macFilterState = fetchMacFilterStateInternal(creds.host)
@@ -623,7 +614,7 @@ class HiLinkClient(
                     hostInfoEndpoint = hostsResult?.endpoint ?: "غير متاح",
                     macFilterEndpoint = macFilterState.endpointUsed,
                     statusEndpoint = statusResult?.endpoint ?: "غير متاح",
-                    trafficEndpoint = if (traffic.isAvailable) "/api/monitoring/traffic-statistics" else "غير متاح",
+                    trafficEndpoint = trafficEndpoint,
                     localDeviceIp = localIp,
                     lastUpdatedEpochMs = System.currentTimeMillis(),
                     notes = notes
@@ -647,6 +638,11 @@ class HiLinkClient(
             }
 
             val currentFilter = fetchMacFilterStateInternal(creds.host)
+            val appliedSsidCount = if (currentFilter.ssidFilters.isNotEmpty()) {
+                currentFilter.ssidFilters.size
+            } else {
+                1
+            }
             val endpointsToTry = listOf(
                 currentFilter.endpointUsed,
                 if (currentFilter.endpointUsed.endsWith("-ex")) {
@@ -658,6 +654,7 @@ class HiLinkClient(
 
             var lastError: RouterException? = null
             var succeeded = false
+            var succeededEndpoint = ""
 
             for (endpoint in endpointsToTry) {
                 val useNestedFormat = endpoint.endsWith("-ex") &&
@@ -672,19 +669,39 @@ class HiLinkClient(
 
                 val (code, body) = postXmlRequest(creds.host, endpoint, payload)
                 val errCode = HiLinkXmlParser.parseErrorCode(body)
-                if (errCode == null && code in 200..299 && HiLinkXmlParser.isOkResponse(body)) {
-                    succeeded = true
-                    break
-                }
                 if (errCode == "125002" || errCode == "125003" || errCode == "100003") {
                     throw mapHiLinkError(errCode)
                 }
-                if (errCode != null) {
-                    lastError = mapHiLinkError(errCode)
-                } else if (code != 404 && code != 405) {
+
+                if (errCode == null && code in 200..299 && HiLinkXmlParser.isOkResponse(body)) {
+                    // Re-read the blacklist from the router to confirm the change actually persisted
+                    val verifiedState = fetchMacFilterStateInternal(creds.host)
+                    val isNowBlocked = verifiedState.allBlockedDevices().any {
+                        it.macAddress.equals(cleanMac, ignoreCase = true)
+                    }
+                    if (isNowBlocked == block) {
+                        succeeded = true
+                        succeededEndpoint = endpoint
+                        break
+                    } else {
+                        val actionWord = if (block) "إضافة الجهاز إلى" else "إزالة الجهاز من"
+                        lastError = RouterException(
+                            type = RouterErrorType.API_ERROR,
+                            message = "أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر بعد إعادة القراءة | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
+                        )
+                    }
+                } else if (errCode != null) {
+                    val base = mapHiLinkError(errCode)
+                    lastError = RouterException(
+                        type = base.type,
+                        message = "${base.message} | endpoint=$endpoint | كود=$errCode | HTTP=$code | عدد SSID=$appliedSsidCount",
+                        errorCode = errCode,
+                        cause = base
+                    )
+                } else {
                     lastError = RouterException(
                         type = RouterErrorType.API_ERROR,
-                        message = "رفض الراوتر تعديل قائمة الحظر (HTTP $code)."
+                        message = "رفض الراوتر تعديل قائمة الحظر | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
                     )
                 }
             }
@@ -692,12 +709,46 @@ class HiLinkClient(
             if (!succeeded) {
                 throw lastError ?: RouterException(
                     type = RouterErrorType.API_ERROR,
-                    message = "تعذّر تحديث قائمة الحظر في الراوتر."
+                    message = "تعذّر تحديث قائمة الحظر | endpoints=${endpointsToTry.joinToString(", ")} | عدد SSID=$appliedSsidCount"
                 )
             }
 
-            fetchDashboardSnapshotInternal(creds)
+            fetchDashboardSnapshotInternal(creds).let { snapshot ->
+                snapshot.copy(
+                    diagnostics = snapshot.diagnostics.copy(
+                        macFilterEndpoint = succeededEndpoint.ifBlank { snapshot.diagnostics.macFilterEndpoint }
+                    )
+                )
+            }
         }
+    }
+
+    private fun fetchTrafficStats(host: String, notes: MutableList<String>): Pair<TrafficStats, String> {
+        val monthBody = runCatching {
+            val (c, b) = getRequest(host, "/api/monitoring/month-statistics")
+            if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
+        }.getOrNull()
+        if (monthBody != null) {
+            val monthly = HiLinkXmlParser.parseMonthStatistics(monthBody)
+            if (monthly.isAvailable) {
+                return monthly to "/api/monitoring/month-statistics"
+            }
+        }
+
+        val cumulativeBody = runCatching {
+            val (c, b) = getRequest(host, "/api/monitoring/traffic-statistics")
+            if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
+        }.getOrNull()
+        if (cumulativeBody != null) {
+            val cumulative = HiLinkXmlParser.parseTrafficStats(cumulativeBody)
+            if (cumulative.isAvailable) {
+                notes.add("إحصائيات الشهر غير متاحة، يُعرض الإجمالي المتراكم من /api/monitoring/traffic-statistics.")
+                return cumulative to "/api/monitoring/traffic-statistics"
+            }
+        }
+
+        notes.add("إحصائيات الاستهلاك غير متاحة في هذا الفيرموير.")
+        return TrafficStats(isAvailable = false) to "غير متاح"
     }
 
     private fun fetchDashboardSnapshotInternal(creds: RouterCredentials): DashboardSnapshot {
@@ -720,11 +771,7 @@ class HiLinkClient(
             HiLinkXmlParser.parseNetworkStatus(statusResult.body, signalBody, plmnBody)
         } else NetworkStatus()
 
-        val trafficBody = runCatching {
-            val (c, b) = getRequest(creds.host, "/api/monitoring/traffic-statistics")
-            if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
-        }.getOrNull()
-        val traffic = trafficBody?.let { HiLinkXmlParser.parseTrafficStats(it) } ?: TrafficStats()
+        val (traffic, trafficEndpoint) = fetchTrafficStats(creds.host, notes)
 
         val macFilterState = fetchMacFilterStateInternal(creds.host)
         val blockedDevices = macFilterState.allBlockedDevices()
@@ -751,7 +798,7 @@ class HiLinkClient(
                 hostInfoEndpoint = hostsResult?.endpoint ?: "غير متاح",
                 macFilterEndpoint = macFilterState.endpointUsed,
                 statusEndpoint = statusResult?.endpoint ?: "غير متاح",
-                trafficEndpoint = if (traffic.isAvailable) "/api/monitoring/traffic-statistics" else "غير متاح",
+                trafficEndpoint = trafficEndpoint,
                 localDeviceIp = localIp,
                 lastUpdatedEpochMs = System.currentTimeMillis(),
                 notes = notes
