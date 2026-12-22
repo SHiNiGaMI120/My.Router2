@@ -358,5 +358,45 @@ class ExampleRobolectricTest {
     )
     assertTrue(patchedEx.contains("<Index>0</Index><macfilterimmediatework>1</macfilterimmediatework><WifiMacFilterStatus>2</WifiMacFilterStatus><macfilters><macfilter><value>22:33:44:55:66:77</value><hostname>Tablet</hostname></macfilter></macfilters>"))
     assertTrue(patchedEx.contains("<Ssid><Index>1</Index><WifiMacFilterStatus>1</WifiMacFilterStatus><macfilters><macfilter><value>AA:AA:AA:AA:AA:AA</value><hostname>KeepMe</hostname></macfilter></macfilters></Ssid>"))
+    assertTrue(HiLinkXmlParser.isExMacFilterXml(patchedEx))
+    assertFalse(HiLinkXmlParser.isExMacFilterXml(patched))
+  }
+
+  @Test
+  fun `buildLegacySingleSsidMacFilterXml emits exact legacy single-SSID format without ex tags`() {
+    val legacyXml = """
+      <response>
+        <Ssids>
+          <Ssid>
+            <Index>0</Index>
+            <WifiMacFilterStatus>0</WifiMacFilterStatus>
+            <WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0>
+            <WifiMacFilterMac1></WifiMacFilterMac1>
+            <WifiMacFilterMac2></WifiMacFilterMac2>
+            <WifiMacFilterMac3></WifiMacFilterMac3>
+            <wifihostname0>Existing</wifihostname0>
+            <wifihostname1></wifihostname1>
+            <wifihostname2></wifihostname2>
+            <wifihostname3></wifihostname3>
+          </Ssid>
+        </Ssids>
+      </response>
+    """.trimIndent()
+    val state = HiLinkXmlParser.parseMacFilterState(
+      xml = legacyXml,
+      endpointUsed = "/api/wlan/multi-macfilter-settings",
+      usedFallback = false
+    )
+    val target = state.ssidFilters.first()
+    val payload = HiLinkXmlParser.buildLegacySingleSsidMacFilterXml(
+      ssid = target,
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "NewPhone",
+      block = true
+    )
+
+    val expected = """<?xml version="1.0" encoding="UTF-8"?><request><Ssids><Ssid><Index>0</Index><WifiMacFilterStatus>2</WifiMacFilterStatus><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><WifiMacFilterMac1>11:22:33:44:55:66</WifiMacFilterMac1><WifiMacFilterMac2></WifiMacFilterMac2><WifiMacFilterMac3></WifiMacFilterMac3><wifihostname0>Existing</wifihostname0><wifihostname1>NewPhone</wifihostname1><wifihostname2></wifihostname2><wifihostname3></wifihostname3></Ssid></Ssids></request>"""
+    assertEquals(expected, payload)
+    assertFalse(HiLinkXmlParser.isExMacFilterXml(payload))
   }
 }

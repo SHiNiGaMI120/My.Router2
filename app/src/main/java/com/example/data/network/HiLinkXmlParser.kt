@@ -988,6 +988,70 @@ object HiLinkXmlParser {
         return sb.toString()
     }
 
+    /**
+     * Returns true if the XML uses the /api/wlan/multi-macfilter-settings-ex nested <macfilters> format.
+     */
+    fun isExMacFilterXml(xml: String): Boolean {
+        return Regex("""<\s*macfilters\b""", RegexOption.IGNORE_CASE).containsMatchIn(xml)
+    }
+
+    /**
+     * Builds the exact legacy XML format for /api/wlan/multi-macfilter-settings targeting ONE SSID:
+     * <request><Ssids><Ssid><Index>N</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>
+     * <WifiMacFilterMac0>...</WifiMacFilterMac0>...<wifihostname0>...</wifihostname0>...
+     * </Ssid></Ssids></request>
+     *
+     * Never emits <macfilters> / -ex tags.
+     */
+    fun buildLegacySingleSsidMacFilterXml(
+        ssid: SsidMacFilter,
+        targetMac: String,
+        targetHostName: String,
+        block: Boolean,
+        slotCountOverride: Int? = null
+    ): String {
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+
+        val updatedEntries = ssid.entries.toMutableList()
+        if (block) {
+            val existingIdx = updatedEntries.indexOfFirst {
+                it.macAddress.equals(normalizedMac, ignoreCase = true)
+            }
+            if (existingIdx == -1) {
+                updatedEntries.add(MacFilterEntry(normalizedMac, cleanHostName))
+            } else if (updatedEntries[existingIdx].hostName.isBlank()) {
+                updatedEntries[existingIdx] = MacFilterEntry(normalizedMac, cleanHostName)
+            }
+        } else {
+            updatedEntries.removeAll { it.macAddress.equals(normalizedMac, ignoreCase = true) }
+        }
+
+        val readSlotCount = maxOf(
+            slotCountOverride ?: 0,
+            ssid.macSlotCount,
+            ssid.entries.size
+        )
+        val totalSlots = maxOf(readSlotCount, updatedEntries.size)
+        val statusToSend = if (block) MacFilterState.BLACKLIST_STATUS else ssid.status
+
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8"?>""")
+        sb.append("<request><Ssids><Ssid>")
+        sb.append("<Index>${escapeXml(ssid.index)}</Index>")
+        sb.append("<WifiMacFilterStatus>$statusToSend</WifiMacFilterStatus>")
+        for (i in 0 until totalSlots) {
+            val mac = updatedEntries.getOrNull(i)?.macAddress.orEmpty()
+            sb.append("<WifiMacFilterMac$i>${escapeXml(mac)}</WifiMacFilterMac$i>")
+        }
+        for (i in 0 until totalSlots) {
+            val host = updatedEntries.getOrNull(i)?.hostName.orEmpty()
+            sb.append("<wifihostname$i>${escapeXml(host)}</wifihostname$i>")
+        }
+        sb.append("</Ssid></Ssids></request>")
+        return sb.toString()
+    }
+
     private fun appendSsidBodyPreservingOrder(
         sb: StringBuilder,
         ssid: SsidMacFilter,
