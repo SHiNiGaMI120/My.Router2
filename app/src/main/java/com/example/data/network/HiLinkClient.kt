@@ -35,7 +35,9 @@ class HiLinkClient(
     private val authMutex = Mutex()
 
     private val sessionCookies = LinkedHashMap<String, String>()
-    private val tokenQueue = ArrayDeque<String>()
+    private val tokenLock = Any()
+    private var tokenOne: String? = null
+    private var tokenTwo: String? = null
 
     @Volatile
     private var currentCredentials: RouterCredentials? = null
@@ -47,7 +49,9 @@ class HiLinkClient(
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
             synchronized(sessionCookies) {
                 for (cookie in cookies) {
-                    sessionCookies[cookie.name] = cookie.value
+                    if (cookie.value.isNotBlank()) {
+                        sessionCookies[cookie.name] = cookie.value
+                    }
                 }
             }
         }
@@ -90,56 +94,65 @@ class HiLinkClient(
 
     fun clearSession() {
         synchronized(sessionCookies) { sessionCookies.clear() }
-        synchronized(tokenQueue) { tokenQueue.clear() }
+        synchronized(tokenLock) {
+            tokenOne = null
+            tokenTwo = null
+        }
     }
 
-    private fun storeTokenHeader(value: String?) {
-        if (value.isNullOrBlank()) return
-        synchronized(tokenQueue) {
-            value.split("#", ",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach { token ->
-                    if (!tokenQueue.contains(token)) {
-                        tokenQueue.addLast(token)
-                    }
-                }
+    private fun setTokens(newTokenOne: String?, newTokenTwo: String? = null) {
+        synchronized(tokenLock) {
+            if (!newTokenOne.isNullOrBlank()) {
+                tokenOne = newTokenOne.trim()
+            }
+            if (!newTokenTwo.isNullOrBlank()) {
+                tokenTwo = newTokenTwo.trim()
+            }
         }
     }
 
     private fun nextTokenOrNull(): String? {
-        return synchronized(tokenQueue) {
-            if (tokenQueue.size > 1) {
-                tokenQueue.removeFirst()
-            } else {
-                tokenQueue.firstOrNull()
+        return synchronized(tokenLock) {
+            tokenOne?.takeIf { it.isNotBlank() } ?: tokenTwo?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun saveCookiePair(name: String, value: String) {
+        val cleanName = name.trim()
+        val cleanValue = value.trim()
+        if (cleanName.isNotEmpty() && cleanValue.isNotEmpty()) {
+            synchronized(sessionCookies) {
+                sessionCookies[cleanName] = cleanValue
             }
         }
     }
 
     private fun captureResponseMeta(response: Response) {
-        val setCookies = response.headers("Set-Cookie")
-        if (setCookies.isNotEmpty()) {
-            synchronized(sessionCookies) {
-                setCookies.forEach { header ->
-                    val nameValue = header.substringBefore(";").trim()
-                    val name = nameValue.substringBefore("=").trim()
-                    val value = nameValue.substringAfter("=", "").trim()
-                    if (name.isNotEmpty()) {
-                        sessionCookies[name] = value
+        val headerOne = response.header("__RequestVerificationTokenone")?.trim()
+        val headerTwo = response.header("__RequestVerificationTokentwo")?.trim()
+        val headerSingle = response.header("__RequestVerificationToken")?.trim()
+
+        if (!headerOne.isNullOrBlank() || !headerTwo.isNullOrBlank()) {
+            synchronized(tokenLock) {
+                if (!headerOne.isNullOrBlank()) {
+                    tokenOne = headerOne
+                    tokenTwo = headerTwo?.takeIf { it.isNotBlank() }
+                } else if (!headerTwo.isNullOrBlank()) {
+                    tokenTwo = headerTwo
+                }
+            }
+        } else if (!headerSingle.isNullOrBlank()) {
+            val parts = headerSingle.split("#", ",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            if (parts.isNotEmpty()) {
+                synchronized(tokenLock) {
+                    tokenOne = parts[0]
+                    if (parts.size > 1) {
+                        tokenTwo = parts[1]
                     }
                 }
             }
-        }
-        storeTokenHeader(response.header("__RequestVerificationTokenone"))
-        storeTokenHeader(response.header("__RequestVerificationTokentwo"))
-        storeTokenHeader(response.header("__RequestVerificationToken"))
-    }
-
-    private fun buildCookieHeader(): String? {
-        return synchronized(sessionCookies) {
-            if (sessionCookies.isEmpty()) null
-            else sessionCookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
         }
     }
 
@@ -200,7 +213,7 @@ class HiLinkClient(
         }
     }
 
-    private fun getRequest(host: String, path: String, token: String? = null): Pair<Int, String> {
+    private fun getRequest(host: String, path: String, token: String? = nextTokenOrNull()): Pair<Int, String> {
         val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
             .get()
@@ -209,7 +222,6 @@ class HiLinkClient(
         if (!token.isNullOrBlank()) {
             builder.header("__RequestVerificationToken", token)
         }
-        buildCookieHeader()?.let { builder.header("Cookie", it) }
         return executeRaw(builder.build())
     }
 
@@ -228,46 +240,51 @@ class HiLinkClient(
         if (!token.isNullOrBlank()) {
             builder.header("__RequestVerificationToken", token)
         }
-        buildCookieHeader()?.let { builder.header("Cookie", it) }
         return executeRaw(builder.build())
     }
 
-    private fun fetchSesTokInfo(host: String): String {
-        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo")
+    /**
+     * Fetches a fresh session and CSRF verification token:
+     * 1) GET / to establish cookies in the shared CookieJar (and read meta csrf_token fallback).
+     * 2) GET /api/webserver/SesTokInfo to obtain the active SesInfo/TokInfo pair.
+     */
+    private fun refreshSessionAndToken(host: String): String {
+        var scrapedTokens: List<String> = emptyList()
+
+        // Step 1: GET / to initialize session cookie inside the single CookieJar
+        val homeResult = runCatching { getRequest(host, "/", token = null) }.getOrNull()
+        if (homeResult != null && homeResult.first in 200..299) {
+            scrapedTokens = HiLinkXmlParser.parseCsrfTokensFromHtml(homeResult.second)
+            if (scrapedTokens.isNotEmpty()) {
+                setTokens(scrapedTokens.first(), scrapedTokens.getOrNull(1))
+            }
+        }
+
+        // Step 2: GET /api/webserver/SesTokInfo using the same CookieJar
+        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo", token = null)
         if (code in 200..299) {
             val info = HiLinkXmlParser.parseSesTokInfo(body)
             if (info != null) {
                 if (info.sesInfo.isNotBlank()) {
-                    synchronized(sessionCookies) {
-                        val parts = info.sesInfo.split("=")
-                        if (parts.size >= 2) {
-                            sessionCookies[parts[0].trim()] = info.sesInfo.substringAfter("=").trim()
-                        } else {
-                            sessionCookies["SessionID"] = info.sesInfo.trim()
-                        }
+                    val parts = info.sesInfo.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        saveCookiePair(parts[0], parts[1])
+                    } else {
+                        saveCookiePair("SessionID", info.sesInfo)
                     }
                 }
                 if (info.tokInfo.isNotBlank()) {
-                    synchronized(tokenQueue) {
-                        tokenQueue.clear()
-                        tokenQueue.addLast(info.tokInfo)
-                    }
+                    setTokens(info.tokInfo)
                     return info.tokInfo
                 }
             }
         }
 
-        // Fallback: scrape CSRF token meta tag from root homepage HTML
-        val (homeCode, homeHtml) = getRequest(host, "/")
-        if (homeCode in 200..299) {
-            val scrapedTokens = HiLinkXmlParser.parseCsrfTokensFromHtml(homeHtml)
-            if (scrapedTokens.isNotEmpty()) {
-                synchronized(tokenQueue) {
-                    tokenQueue.clear()
-                    scrapedTokens.forEach { tokenQueue.addLast(it) }
-                }
-                return scrapedTokens.first()
-            }
+        // Use rotated header token or HTML meta token if SesTokInfo omitted TokInfo
+        nextTokenOrNull()?.let { return it }
+        if (scrapedTokens.isNotEmpty()) {
+            setTokens(scrapedTokens.first(), scrapedTokens.getOrNull(1))
+            return scrapedTokens.first()
         }
 
         throw RouterException(
@@ -287,12 +304,25 @@ class HiLinkClient(
         val cleanCreds = credentials.copy(host = normalizedHost, username = credentials.username.trim())
         ensureLocalWifiReady(cleanCreds.host)
 
+        try {
+            performLoginAttempt(cleanCreds)
+        } catch (e: RouterException) {
+            // On token/session error (125002 or 125003), refresh GET / + SesTokInfo and retry once
+            if (e.errorCode == "125002" || e.errorCode == "125003") {
+                performLoginAttempt(cleanCreds)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun performLoginAttempt(cleanCreds: RouterCredentials) {
         clearSession()
-        val initialToken = fetchSesTokInfo(cleanCreds.host)
+        refreshSessionAndToken(cleanCreds.host)
 
         // Probe login state & password type (non-fatal if firmware omits it)
         val stateLogin = runCatching {
-            val (code, body) = getRequest(cleanCreds.host, "/api/user/state-login", initialToken)
+            val (code, body) = getRequest(cleanCreds.host, "/api/user/state-login")
             if (code in 200..299 && HiLinkXmlParser.parseErrorCode(body) == null) {
                 HiLinkXmlParser.parseStateLogin(body)
             } else null
@@ -334,17 +364,6 @@ class HiLinkClient(
             if (challengeErr == "100002" || challengeErr == "100004") {
                 // Endpoint unsupported on older firmware -> allow legacy fallback
                 return false
-            }
-            if (challengeErr == "125002" || challengeErr == "125003") {
-                fetchSesTokInfo(credentials.host)
-                val retry = postXmlRequest(
-                    credentials.host,
-                    "/api/user/challenge_login",
-                    challengeXml
-                )
-                val retryErr = HiLinkXmlParser.parseErrorCode(retry.second)
-                if (retryErr != null) throw mapHiLinkError(retryErr)
-                return finishScramAuth(credentials, firstNonce, retry.second)
             }
             throw mapHiLinkError(challengeErr)
         }
@@ -394,7 +413,7 @@ class HiLinkClient(
     }
 
     private fun attemptLegacyLogin(credentials: RouterCredentials) {
-        val token = fetchSesTokInfo(credentials.host)
+        val token = nextTokenOrNull() ?: refreshSessionAndToken(credentials.host)
         val encodedPass = ScramSha256.legacyEncodedPassword(
             username = credentials.username,
             password = credentials.password,
