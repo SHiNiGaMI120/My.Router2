@@ -555,4 +555,90 @@ class ExampleRobolectricTest {
     assertEquals("BlockedOnSsid3", blocked[0].hostName)
     assertEquals(listOf("3"), blocked[0].appliedSsidIndices)
   }
+
+  @Test
+  fun `buildMacFilterAttemptPayloads builds deduplicated A-E payloads with sequential renumbering`() {
+    val rawXml = """<?xml version="1.0" encoding="UTF-8"?><response><wifimacfilterstatus>2</wifimacfilterstatus><enable>1</enable><Ssids><Ssid><Index>0</Index><wifimacwhitelist><WifiMacFilterMac0>FF:EE:DD:CC:BB:AA</WifiMacFilterMac0><wifihostname0>Allowed</wifihostname0></wifimacwhitelist><wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>First</wifihostname0><WifiMacFilterMac2>AA:BB:CC:DD:EE:02</WifiMacFilterMac2><wifihostname2>Third</wifihostname2></wifimacblacklist></Ssid><Ssid><Index>1</Index><wifimacwhitelist/><wifimacblacklist><WifiMacFilterMac3>AA:BB:CC:DD:EE:09</WifiMacFilterMac3><wifihostname3>OtherSsid</wifihostname3></wifimacblacklist></Ssid></Ssids></response>"""
+    val state = HiLinkXmlParser.parseMacFilterState(rawXml, "/api/wlan/multi-macfilter-settings-ex", false)
+
+    // Block on SSID0
+    val blockPayloads = HiLinkXmlParser.buildMacFilterAttemptPayloads(
+      rawExXml = rawXml,
+      ssidFilters = state.ssidFilters,
+      targetSsidIndex = "0",
+      targetMac = "11:22:33:44:55:66",
+      targetHostName = "NewDev",
+      block = true
+    )
+    assertEquals(5, blockPayloads.size)
+    assertTrue(blockPayloads[0].first.startsWith("A:"))
+    assertTrue(blockPayloads[1].first.startsWith("B:"))
+    assertTrue(blockPayloads[2].first.startsWith("C:"))
+    assertTrue(blockPayloads[3].first.startsWith("D:"))
+    assertTrue(blockPayloads[4].first.startsWith("E:"))
+
+    val a = blockPayloads[0].second
+    assertFalse(a.startsWith("<?xml"))
+    assertTrue(a.contains("<wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:01</WifiMacFilterMac0><wifihostname0>First</wifihostname0><WifiMacFilterMac1>AA:BB:CC:DD:EE:02</WifiMacFilterMac1><wifihostname1>Third</wifihostname1><WifiMacFilterMac2>11:22:33:44:55:66</WifiMacFilterMac2><wifihostname2>NewDev</wifihostname2></wifimacblacklist>"))
+    // Other SSID blacklist also renumbered from 0 with no gaps
+    assertTrue(a.contains("<Index>1</Index><wifimacwhitelist/><wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:09</WifiMacFilterMac0><wifihostname0>OtherSsid</wifihostname0></wifimacblacklist>"))
+    assertTrue(a.contains("<enable>1</enable>"))
+    assertTrue(a.contains("<wifimacfilterstatus>2</wifimacfilterstatus>"))
+
+    val b = blockPayloads[1].second
+    assertTrue(b.contains("<enable>1</enable>"))
+    assertTrue(b.contains("<wifimacfilterstatus>2</wifimacfilterstatus>"))
+    assertTrue(b.contains("<Index>0</Index>"))
+    assertFalse(b.contains("<Index>1</Index>"))
+
+    val c = blockPayloads[2].second
+    assertFalse(c.contains("<enable>"))
+    assertTrue(c.contains("<Index>0</Index>"))
+    assertTrue(c.contains("<Index>1</Index>"))
+
+    val d = blockPayloads[3].second
+    assertEquals("""<?xml version="1.0" encoding="UTF-8"?>$a""", d)
+
+    val e = blockPayloads[4].second
+    assertTrue(e.startsWith("""<?xml version="1.0" encoding="UTF-8"?><request><Ssids>"""))
+    assertTrue(e.contains("<Index>0</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+    assertTrue(e.contains("<Index>1</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
+    assertTrue(e.contains("<WifiMacFilterMac2>11:22:33:44:55:66</WifiMacFilterMac2>"))
+    assertTrue(e.contains("<wifihostname2>NewDev</wifihostname2>"))
+    assertTrue(e.contains("<WifiMacFilterMac0>AA:BB:CC:DD:EE:09</WifiMacFilterMac0>"))
+    assertFalse(e.contains("wifimacblacklist"))
+    assertEquals(blockPayloads.size, blockPayloads.map { it.second }.toSet().size)
+
+    // Unblock first entry on SSID0 and ensure remaining entry renumbers to 0
+    val unblockPayloads = HiLinkXmlParser.buildMacFilterAttemptPayloads(
+      rawExXml = rawXml,
+      ssidFilters = state.ssidFilters,
+      targetSsidIndex = "0",
+      targetMac = "AA:BB:CC:DD:EE:01",
+      targetHostName = "First",
+      block = false
+    )
+    val unblockA = unblockPayloads.first().second
+    assertFalse(unblockA.contains("AA:BB:CC:DD:EE:01"))
+    assertTrue(unblockA.contains("<wifimacblacklist><WifiMacFilterMac0>AA:BB:CC:DD:EE:02</WifiMacFilterMac0><wifihostname0>Third</wifihostname0></wifimacblacklist>"))
+  }
+
+  @Test
+  fun `buildMacFilterAttemptPayloads deduplicates B and C when single SSID and no enable`() {
+    val minimalXml = """<response><wifimacfilterstatus>2</wifimacfilterstatus><Ssids><Ssid><Index>0</Index><wifimacwhitelist/><wifimacblacklist/></Ssid></Ssids></response>"""
+    val state = HiLinkXmlParser.parseMacFilterState(minimalXml, "/api/wlan/multi-macfilter-settings-ex", false)
+    val payloads = HiLinkXmlParser.buildMacFilterAttemptPayloads(
+      rawExXml = minimalXml,
+      ssidFilters = state.ssidFilters,
+      targetSsidIndex = "0",
+      targetMac = "AA:BB:CC:DD:EE:FF",
+      targetHostName = "Phone",
+      block = true
+    )
+    // A, B, and C are identical so only A, D, E remain
+    assertEquals(3, payloads.size)
+    assertTrue(payloads[0].first.startsWith("A:"))
+    assertTrue(payloads[1].first.startsWith("D:"))
+    assertTrue(payloads[2].first.startsWith("E:"))
+  }
 }
