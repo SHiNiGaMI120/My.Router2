@@ -86,5 +86,86 @@ class LocalNetworkHelper(context: Context) {
                 else -> String.format(java.util.Locale.US, "%.0f KB", kb)
             }
         }
+
+        fun formatRateBps(bytesPerSecond: Long): String {
+            if (bytesPerSecond <= 0L) return "0 KB/s"
+            val kbps = bytesPerSecond / 1024.0
+            val mbps = kbps / 1024.0
+            return if (mbps >= 1.0) {
+                String.format(java.util.Locale.US, "%.1f MB/s", mbps)
+            } else {
+                String.format(java.util.Locale.US, "%.0f KB/s", kbps)
+            }
+        }
+
+        fun computeQuotaSummary(
+            plan: com.example.data.model.DataPlanSettings,
+            traffic: com.example.data.model.TrafficStats,
+            nowMillis: Long = System.currentTimeMillis()
+        ): com.example.data.model.QuotaSummary? {
+            val quotaGb = plan.quotaGb ?: return null
+            if (!plan.isConfigured || quotaGb <= 0.0) return null
+
+            val quotaBytes = (quotaGb * 1024.0 * 1024.0 * 1024.0).toLong().coerceAtLeast(1L)
+            val renewalDay = plan.renewalDay.coerceIn(1, 31)
+
+            val now = java.util.Calendar.getInstance().apply { timeInMillis = nowMillis }
+            val start = (now.clone() as java.util.Calendar).apply {
+                set(java.util.Calendar.HOUR_OF_DAY, 0)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val currentDay = now.get(java.util.Calendar.DAY_OF_MONTH)
+            val maxDayThisMonth = start.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+            val effectiveDayThisMonth = renewalDay.coerceAtMost(maxDayThisMonth)
+
+            if (currentDay >= effectiveDayThisMonth) {
+                start.set(java.util.Calendar.DAY_OF_MONTH, effectiveDayThisMonth)
+            } else {
+                start.set(java.util.Calendar.DAY_OF_MONTH, 1)
+                start.add(java.util.Calendar.MONTH, -1)
+                val prevMax = start.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                start.set(java.util.Calendar.DAY_OF_MONTH, renewalDay.coerceAtMost(prevMax))
+            }
+
+            val nextRenewal = (start.clone() as java.util.Calendar).apply {
+                set(java.util.Calendar.DAY_OF_MONTH, 1)
+                add(java.util.Calendar.MONTH, 1)
+                val nextMax = getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+                set(java.util.Calendar.DAY_OF_MONTH, renewalDay.coerceAtMost(nextMax))
+            }
+
+            val dateFmt = java.text.SimpleDateFormat("d/M/yyyy", java.util.Locale.US)
+            val startLabel = dateFmt.format(start.time)
+            val nextLabel = dateFmt.format(nextRenewal.time)
+
+            if (!traffic.hasMonthlyStats) {
+                return com.example.data.model.QuotaSummary(
+                    quotaBytes = quotaBytes,
+                    renewalDay = renewalDay,
+                    cycleStartLabel = startLabel,
+                    nextRenewalLabel = nextLabel,
+                    hasCycleData = false
+                )
+            }
+
+            val consumed = (traffic.monthDownloadBytes + traffic.monthUploadBytes).coerceAtLeast(0L)
+            val remaining = (quotaBytes - consumed).coerceAtLeast(0L)
+            val overage = (consumed - quotaBytes).coerceAtLeast(0L)
+            val percent = ((consumed.toDouble() / quotaBytes.toDouble()) * 100.0).coerceAtLeast(0.0)
+
+            return com.example.data.model.QuotaSummary(
+                quotaBytes = quotaBytes,
+                renewalDay = renewalDay,
+                cycleStartLabel = startLabel,
+                nextRenewalLabel = nextLabel,
+                hasCycleData = true,
+                consumedBytes = consumed,
+                remainingBytes = remaining,
+                overageBytes = overage,
+                usedPercent = percent
+            )
+        }
     }
 }

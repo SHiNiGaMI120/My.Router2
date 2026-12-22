@@ -98,4 +98,29 @@
     <string name="diagnostics_title">معلومات الاتصال ونقاط API المستخدمة</string>
     <string name="band_unknown">غير محدد</string>
     <string name="band_ethernet">كابل LAN</string>
+
+    <!-- Session traffic, Data Plan & Per-device traffic -->
+    <string name="section_traffic_session">استهلاك الجلسة الحالية</string>
+    <string name="section_quota">الباقة الشهرية</string>
+    <string name="action_settings">الإعدادات</string>
+    <string name="settings_quota_title">إعدادات الباقة</string>
+    <string name="label_quota_gb">حجم الباقة (GB)</string>
+    <string name="hint_quota_gb">مثال: 100</string>
+    <string name="label_renewal_day">يوم التجديد الشهري (1–31)</string>
+    <string name="hint_renewal_day">مثال: 1</string>
+    <string name="action_save">حفظ</string>
+    <string name="action_clear_plan">مسح الباقة</string>
+    <string name="action_configure_plan">إعداد الباقة</string>
+    <string name="label_consumed">المستهلك</string>
+    <string name="label_remaining">المتبقي</string>
+    <string name="label_overage">تجاوز الباقة</string>
+    <string name="label_cycle_range">دورة التجديد</string>
+    <string name="quota_cycle_unavailable_note">حساب الباقي يحتاج بيانات الدورة من الراوتر. لم يُرجع الراوتر استهلاك الدورة الحالية، لذلك يُعرض استهلاك الجلسة فقط.</string>
+    <string name="quota_not_configured_note">أضف حجم الباقة ويوم التجديد من الإعدادات لمتابعة المتبقي ونسبة الاستهلاك.</string>
+    <string name="quota_error_invalid_gb">أدخل حجم باقة صحيحًا أكبر من 0.</string>
+    <string name="quota_error_invalid_day">أدخل يوم تجديد بين 1 و31.</string>
+    <string name="msg_plan_saved">تم حفظ إعدادات الباقة بنجاح.</string>
+    <string name="msg_plan_cleared">تم مسح إعدادات الباقة.</string>
+    <string name="label_device_traffic">الاستهلاك</string>
+    <string name="device_traffic_unavailable">غير متاح من الراوتر</string>
 </resources>

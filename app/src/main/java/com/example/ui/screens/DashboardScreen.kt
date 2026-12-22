@@ -34,16 +34,19 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +81,7 @@ import com.example.ui.viewmodel.RouterUiState
 fun DashboardScreen(
     uiState: RouterUiState,
     onRefreshClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     onLogoutClick: () -> Unit,
     onRebootClick: () -> Unit,
     onOpenDevices: () -> Unit,
@@ -149,6 +153,16 @@ fun DashboardScreen(
                                 tint = OrangePrimary
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = onSettingsClick,
+                        modifier = Modifier.testTag("settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.action_settings),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     IconButton(
                         onClick = onLogoutClick,
@@ -326,7 +340,7 @@ fun DashboardScreen(
             }
         }
 
-        // Traffic statistics card
+        // Current Session traffic card (from /api/monitoring/traffic-statistics)
         item {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -345,13 +359,11 @@ fun DashboardScreen(
                             tint = OrangePrimary,
                             modifier = Modifier.size(22.dp)
                         )
-                        val trafficTitleRes = when {
-                            !traffic.isAvailable -> R.string.section_traffic
-                            traffic.isMonthly -> R.string.section_traffic_monthly
-                            else -> R.string.section_traffic_cumulative
-                        }
                         Text(
-                            text = stringResource(trafficTitleRes),
+                            text = stringResource(
+                                if (traffic.hasSessionStats) R.string.section_traffic_session
+                                else R.string.section_traffic
+                            ),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -359,28 +371,28 @@ fun DashboardScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    if (!traffic.isAvailable) {
+                    if (!traffic.hasSessionStats) {
                         Text(
                             text = stringResource(R.string.traffic_unavailable),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        val totalBytes = traffic.totalDownloadBytes + traffic.totalUploadBytes
+                        val sessionTotalBytes = traffic.currentDownloadBytes + traffic.currentUploadBytes
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             TrafficMetricBox(
                                 label = stringResource(R.string.label_download),
-                                value = LocalNetworkHelper.formatBytes(traffic.totalDownloadBytes),
+                                value = LocalNetworkHelper.formatBytes(traffic.currentDownloadBytes),
                                 icon = Icons.Rounded.ArrowDownward,
                                 tint = SignalTeal,
                                 modifier = Modifier.weight(1f)
                             )
                             TrafficMetricBox(
                                 label = stringResource(R.string.label_upload),
-                                value = LocalNetworkHelper.formatBytes(traffic.totalUploadBytes),
+                                value = LocalNetworkHelper.formatBytes(traffic.currentUploadBytes),
                                 icon = Icons.Rounded.ArrowUpward,
                                 tint = OrangeBright,
                                 modifier = Modifier.weight(1f)
@@ -406,24 +418,239 @@ fun DashboardScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     LtrMonoText(
-                                        text = LocalNetworkHelper.formatBytes(totalBytes),
+                                        text = LocalNetworkHelper.formatBytes(sessionTotalBytes),
                                         fontSize = 15
                                     )
                                 }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Schedule,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                Column(horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = LocalNetworkHelper.formatDurationArabic(traffic.currentConnectSeconds),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        text = stringResource(R.string.label_session_time),
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = LocalNetworkHelper.formatDurationArabic(traffic.currentConnectSeconds),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Separate Cumulative Total card (since last router counter reset)
+        if (traffic.hasCumulativeStats) {
+            item {
+                val cumulativeTotalBytes = traffic.totalDownloadBytes + traffic.totalUploadBytes
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DataUsage,
+                                contentDescription = null,
+                                tint = SignalTeal,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.section_traffic_cumulative),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TrafficMetricBox(
+                                label = stringResource(R.string.label_download),
+                                value = LocalNetworkHelper.formatBytes(traffic.totalDownloadBytes),
+                                icon = Icons.Rounded.ArrowDownward,
+                                tint = SignalTeal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TrafficMetricBox(
+                                label = stringResource(R.string.label_upload),
+                                value = LocalNetworkHelper.formatBytes(traffic.totalUploadBytes),
+                                icon = Icons.Rounded.ArrowUpward,
+                                tint = OrangeBright,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.label_total),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LtrMonoText(
+                                    text = LocalNetworkHelper.formatBytes(cumulativeTotalBytes),
+                                    fontSize = 15
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Monthly Data Plan / Quota card
+        item {
+            val quotaSummary = remember(uiState.dataPlan, traffic) {
+                LocalNetworkHelper.computeQuotaSummary(uiState.dataPlan, traffic)
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(18.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DataUsage,
+                                contentDescription = null,
+                                tint = OrangeBright,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.section_quota),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        TextButton(
+                            onClick = onSettingsClick,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("configure_plan_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.action_configure_plan),
+                                color = OrangeBright
+                            )
+                        }
+                    }
+
+                    if (quotaSummary == null) {
+                        Text(
+                            text = stringResource(R.string.quota_not_configured_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            text = "${stringResource(R.string.label_cycle_range)}: ${quotaSummary.cycleStartLabel} → ${quotaSummary.nextRenewalLabel} • ${LocalNetworkHelper.formatBytes(quotaSummary.quotaBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!quotaSummary.hasCycleData) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.quota_cycle_unavailable_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = OrangeBright,
+                                    modifier = Modifier.padding(12.dp)
+                                )
+                            }
+                        } else {
+                            val clampedProgress = (quotaSummary.usedPercent / 100.0).toFloat().coerceIn(0f, 1f)
+                            val barColor = when {
+                                quotaSummary.usedPercent >= 100.0 -> DangerCoral
+                                quotaSummary.usedPercent >= 85.0 -> OrangeBright
+                                else -> SignalTeal
+                            }
+                            LinearProgressIndicator(
+                                progress = { clampedProgress },
+                                color = barColor,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.label_consumed),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LtrMonoText(
+                                        text = "${LocalNetworkHelper.formatBytes(quotaSummary.consumedBytes)} (${String.format(java.util.Locale.US, "%.1f%%", quotaSummary.usedPercent)})",
+                                        color = barColor,
+                                        fontSize = 13
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    val isOver = quotaSummary.overageBytes > 0L
+                                    Text(
+                                        text = stringResource(
+                                            if (isOver) R.string.label_overage else R.string.label_remaining
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LtrMonoText(
+                                        text = LocalNetworkHelper.formatBytes(
+                                            if (isOver) quotaSummary.overageBytes else quotaSummary.remainingBytes
+                                        ),
+                                        color = if (isOver) DangerCoral else SuccessGreen,
+                                        fontSize = 13
                                     )
                                 }
                             }

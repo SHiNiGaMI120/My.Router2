@@ -53,13 +53,39 @@ data class NetworkStatus(
 data class TrafficStats(
     val currentDownloadBytes: Long = 0L,
     val currentUploadBytes: Long = 0L,
+    val hasSessionStats: Boolean = false,
     val totalDownloadBytes: Long = 0L,
     val totalUploadBytes: Long = 0L,
+    val hasCumulativeStats: Boolean = false,
+    val monthDownloadBytes: Long = 0L,
+    val monthUploadBytes: Long = 0L,
+    val monthDurationSeconds: Long = 0L,
+    val hasMonthlyStats: Boolean = false,
     val currentConnectSeconds: Long = 0L,
     val downloadRateBps: Long = 0L,
     val uploadRateBps: Long = 0L,
     val isMonthly: Boolean = false,
     val isAvailable: Boolean = false
+)
+
+data class DataPlanSettings(
+    val quotaGb: Double? = null,
+    val renewalDay: Int = 1
+) {
+    val isConfigured: Boolean
+        get() = quotaGb != null && quotaGb > 0.0 && renewalDay in 1..31
+}
+
+data class QuotaSummary(
+    val quotaBytes: Long,
+    val renewalDay: Int,
+    val cycleStartLabel: String,
+    val nextRenewalLabel: String,
+    val hasCycleData: Boolean,
+    val consumedBytes: Long = 0L,
+    val remainingBytes: Long = 0L,
+    val overageBytes: Long = 0L,
+    val usedPercent: Double = 0.0
 )
 
 data class ConnectedDevice(
@@ -70,10 +96,22 @@ data class ConnectedDevice(
     val associatedTimeSeconds: Long,
     val interfaceType: String,
     val isCurrentDevice: Boolean = false,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val downloadBytes: Long? = null,
+    val uploadBytes: Long? = null,
+    val totalTrafficBytes: Long? = null,
+    val downloadRateBps: Long? = null,
+    val uploadRateBps: Long? = null
 ) {
     val displayName: String
         get() = hostName.trim().ifBlank { "جهاز غير مسمى" }
+
+    val hasTrafficData: Boolean
+        get() = totalTrafficBytes != null ||
+            downloadBytes != null ||
+            uploadBytes != null ||
+            downloadRateBps != null ||
+            uploadRateBps != null
 }
 
 data class BlockedDevice(

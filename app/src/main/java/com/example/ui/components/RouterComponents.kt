@@ -51,9 +51,18 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.rounded.DataUsage
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -454,6 +463,70 @@ fun DeviceCard(
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Per-device traffic consumption (real router values only, never fabricated)
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DataUsage,
+                            contentDescription = null,
+                            tint = if (device.hasTrafficData) OrangeBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.label_device_traffic),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!device.hasTrafficData) {
+                        Text(
+                            text = stringResource(R.string.device_traffic_unavailable),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        val trafficSummary = buildList {
+                            val total = device.totalTrafficBytes
+                                ?: if (device.downloadBytes != null || device.uploadBytes != null) {
+                                    (device.downloadBytes ?: 0L) + (device.uploadBytes ?: 0L)
+                                } else null
+                            total?.let { add(LocalNetworkHelper.formatBytes(it)) }
+                            if (device.downloadBytes != null) {
+                                add("↓ ${LocalNetworkHelper.formatBytes(device.downloadBytes)}")
+                            }
+                            if (device.uploadBytes != null) {
+                                add("↑ ${LocalNetworkHelper.formatBytes(device.uploadBytes)}")
+                            }
+                            if (total == null && device.downloadBytes == null && device.uploadBytes == null) {
+                                device.downloadRateBps?.let { add("↓ ${LocalNetworkHelper.formatRateBps(it)}") }
+                                device.uploadRateBps?.let { add("↑ ${LocalNetworkHelper.formatRateBps(it)}") }
+                            }
+                        }.joinToString(" • ")
+                        LtrMonoText(
+                            text = trafficSummary,
+                            color = OrangeBright,
+                            fontSize = 11
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             if (device.isCurrentDevice) {
@@ -815,6 +888,141 @@ fun ConfirmActionDialog(
             ) {
                 Text(
                     stringResource(R.string.action_cancel),
+                    color = WarningAmber
+                )
+            }
+        }
+    )
+}
+
+@Composable
+fun DataPlanSettingsDialog(
+    visible: Boolean,
+    initialQuotaGb: Double?,
+    initialRenewalDay: Int,
+    errorMessage: String?,
+    onSave: (quotaGbText: String, renewalDayText: String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (!visible) return
+
+    var quotaText by remember(visible, initialQuotaGb) {
+        mutableStateOf(
+            initialQuotaGb?.let {
+                if (it % 1.0 == 0.0) it.toLong().toString() else it.toString()
+            }.orEmpty()
+        )
+    }
+    var renewalDayText by remember(visible, initialRenewalDay) {
+        mutableStateOf(initialRenewalDay.coerceIn(1, 31).toString())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(OrangePrimary.copy(alpha = 0.16f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = null,
+                    tint = OrangePrimary,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        },
+        title = {
+            Text(
+                text = stringResource(R.string.settings_quota_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = quotaText,
+                    onValueChange = { quotaText = it },
+                    label = { Text(stringResource(R.string.label_quota_gb)) },
+                    placeholder = { Text(stringResource(R.string.hint_quota_gb)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = OrangePrimary,
+                        focusedLabelColor = OrangeBright,
+                        cursorColor = OrangePrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quota_gb_input")
+                )
+                OutlinedTextField(
+                    value = renewalDayText,
+                    onValueChange = { renewalDayText = it.filter { ch -> ch.isDigit() }.take(2) },
+                    label = { Text(stringResource(R.string.label_renewal_day)) },
+                    placeholder = { Text(stringResource(R.string.hint_renewal_day)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = OrangePrimary,
+                        focusedLabelColor = OrangeBright,
+                        cursorColor = OrangePrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("renewal_day_input")
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DangerCoral
+                    )
+                }
+                if (initialQuotaGb != null) {
+                    TextButton(
+                        onClick = onClear,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("clear_plan_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_clear_plan),
+                            color = DangerCoral
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(quotaText, renewalDayText) },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OrangePrimary,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_plan_button")
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_plan_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
                     color = WarningAmber
                 )
             }

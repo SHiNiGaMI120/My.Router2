@@ -102,4 +102,87 @@ class ExampleRobolectricTest {
     assertTrue(payload.contains("<Index>1</Index><WifiMacFilterStatus>2</WifiMacFilterStatus>"))
     assertTrue(!payload.contains("WifiMacFilterMac0"))
   }
+
+  @Test
+  fun `parseTrafficStats populates both session and cumulative stats`() {
+    val xml = """
+      <response>
+        <CurrentDownload>524288000</CurrentDownload>
+        <CurrentUpload>104857600</CurrentUpload>
+        <CurrentConnectTime>7200</CurrentConnectTime>
+        <TotalDownload>10737418240</TotalDownload>
+        <TotalUpload>2147483648</TotalUpload>
+      </response>
+    """.trimIndent()
+    val stats = HiLinkXmlParser.parseTrafficStats(xml)
+    assertTrue(stats.hasSessionStats)
+    assertTrue(stats.hasCumulativeStats)
+    assertTrue(stats.isAvailable)
+    assertEquals(524288000L, stats.currentDownloadBytes)
+    assertEquals(104857600L, stats.currentUploadBytes)
+    assertEquals(7200L, stats.currentConnectSeconds)
+    assertEquals(10737418240L, stats.totalDownloadBytes)
+    assertEquals(2147483648L, stats.totalUploadBytes)
+  }
+
+  @Test
+  fun `computeQuotaSummary calculates remaining when cycle data exists and marks unavailable otherwise`() {
+    val plan = com.example.data.model.DataPlanSettings(quotaGb = 100.0, renewalDay = 15)
+    val noCycle = com.example.data.model.TrafficStats(
+      currentDownloadBytes = 1_000_000L,
+      hasSessionStats = true,
+      hasMonthlyStats = false,
+      isAvailable = true
+    )
+    val missingSummary = com.example.data.network.LocalNetworkHelper.computeQuotaSummary(plan, noCycle)
+    assertTrue(missingSummary != null && !missingSummary.hasCycleData)
+
+    val gib = 1024L * 1024L * 1024L
+    val withCycle = com.example.data.model.TrafficStats(
+      monthDownloadBytes = 40L * gib,
+      monthUploadBytes = 10L * gib,
+      hasMonthlyStats = true,
+      isMonthly = true,
+      isAvailable = true
+    )
+    val okSummary = com.example.data.network.LocalNetworkHelper.computeQuotaSummary(plan, withCycle)
+    assertTrue(okSummary != null && okSummary.hasCycleData)
+    assertEquals(50L * gib, okSummary!!.consumedBytes)
+    assertEquals(50L * gib, okSummary.remainingBytes)
+    assertEquals(0L, okSummary.overageBytes)
+    assertEquals(50.0, okSummary.usedPercent, 0.01)
+  }
+
+  @Test
+  fun `parseConnectedDevices extracts real per-device traffic and leaves missing values null`() {
+    val xml = """
+      <response>
+        <Hosts>
+          <Host>
+            <MacAddress>AA:BB:CC:DD:EE:01</MacAddress>
+            <HostName>PhoneWithStats</HostName>
+            <IpAddress>192.168.1.10</IpAddress>
+            <RxBytes>10485760</RxBytes>
+            <TxBytes>2097152</TxBytes>
+          </Host>
+          <Host>
+            <MacAddress>AA:BB:CC:DD:EE:02</MacAddress>
+            <HostName>PhoneNoStats</HostName>
+            <IpAddress>192.168.1.11</IpAddress>
+          </Host>
+        </Hosts>
+      </response>
+    """.trimIndent()
+
+    val devices = HiLinkXmlParser.parseConnectedDevices(xml, null, emptySet())
+    val withStats = devices.first { it.hostName == "PhoneWithStats" }
+    val noStats = devices.first { it.hostName == "PhoneNoStats" }
+
+    assertTrue(withStats.hasTrafficData)
+    assertEquals(10485760L, withStats.downloadBytes)
+    assertEquals(2097152L, withStats.uploadBytes)
+    assertTrue(!noStats.hasTrafficData)
+    assertEquals(null, noStats.downloadBytes)
+    assertEquals(null, noStats.uploadBytes)
+  }
 }

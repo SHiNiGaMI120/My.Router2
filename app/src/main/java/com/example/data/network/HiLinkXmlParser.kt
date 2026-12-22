@@ -208,20 +208,23 @@ object HiLinkXmlParser {
         val currUpRaw = flat["CurrentUpload"]?.toLongOrNull()
         val totalDownRaw = flat["TotalDownload"]?.toLongOrNull()
         val totalUpRaw = flat["TotalUpload"]?.toLongOrNull()
-        val currTime = flat["CurrentConnectTime"]?.toLongOrNull() ?: 0L
+        val currTimeRaw = flat["CurrentConnectTime"]?.toLongOrNull()
         val downRate = flat["CurrentDownloadRate"]?.toLongOrNull() ?: 0L
         val upRate = flat["CurrentUploadRate"]?.toLongOrNull() ?: 0L
-        val hasAny = totalDownRaw != null || currDownRaw != null || totalUpRaw != null || currUpRaw != null
+        val hasSession = currDownRaw != null || currUpRaw != null || currTimeRaw != null
+        val hasCumulative = totalDownRaw != null || totalUpRaw != null
         return TrafficStats(
             currentDownloadBytes = currDownRaw ?: 0L,
             currentUploadBytes = currUpRaw ?: 0L,
+            hasSessionStats = hasSession,
             totalDownloadBytes = totalDownRaw ?: 0L,
             totalUploadBytes = totalUpRaw ?: 0L,
-            currentConnectSeconds = currTime,
+            hasCumulativeStats = hasCumulative,
+            currentConnectSeconds = currTimeRaw ?: 0L,
             downloadRateBps = downRate,
             uploadRateBps = upRate,
             isMonthly = false,
-            isAvailable = hasAny
+            isAvailable = hasSession || hasCumulative
         )
     }
 
@@ -240,6 +243,10 @@ object HiLinkXmlParser {
             currentUploadBytes = monthUp,
             totalDownloadBytes = monthDown,
             totalUploadBytes = monthUp,
+            monthDownloadBytes = monthDown,
+            monthUploadBytes = monthUp,
+            monthDurationSeconds = monthDuration,
+            hasMonthlyStats = hasAny,
             currentConnectSeconds = monthDuration,
             isMonthly = true,
             isAvailable = hasAny
@@ -318,6 +325,11 @@ object HiLinkXmlParser {
                     frequency = item.optString("Frequency").ifBlank { item.optString("Radio") },
                     isWirelessHint = item.optString("Layer2Interface")
                 )
+                val downloadBytes = firstLongFromJson(item, DEVICE_DOWNLOAD_KEYS)
+                val uploadBytes = firstLongFromJson(item, DEVICE_UPLOAD_KEYS)
+                val totalTrafficBytes = firstLongFromJson(item, DEVICE_TOTAL_KEYS)
+                val downloadRateBps = firstLongFromJson(item, DEVICE_DOWN_RATE_KEYS)
+                val uploadRateBps = firstLongFromJson(item, DEVICE_UP_RATE_KEYS)
                 result.add(
                     ConnectedDevice(
                         macAddress = mac,
@@ -325,7 +337,12 @@ object HiLinkXmlParser {
                         ipAddress = ip,
                         band = band,
                         associatedTimeSeconds = duration,
-                        interfaceType = iface
+                        interfaceType = iface,
+                        downloadBytes = downloadBytes,
+                        uploadBytes = uploadBytes,
+                        totalTrafficBytes = totalTrafficBytes,
+                        downloadRateBps = downloadRateBps,
+                        uploadRateBps = uploadRateBps
                     )
                 )
             }
@@ -394,6 +411,11 @@ object HiLinkXmlParser {
                                     ?: currentMap["LeaseTime"]
                                     ?: currentMap["ActiveTime"]
                                     ?: "0"
+                                val downloadBytes = firstLongFromMap(currentMap, DEVICE_DOWNLOAD_KEYS)
+                                val uploadBytes = firstLongFromMap(currentMap, DEVICE_UPLOAD_KEYS)
+                                val totalTrafficBytes = firstLongFromMap(currentMap, DEVICE_TOTAL_KEYS)
+                                val downloadRateBps = firstLongFromMap(currentMap, DEVICE_DOWN_RATE_KEYS)
+                                val uploadRateBps = firstLongFromMap(currentMap, DEVICE_UP_RATE_KEYS)
                                 devices.add(
                                     ConnectedDevice(
                                         macAddress = mac,
@@ -401,7 +423,12 @@ object HiLinkXmlParser {
                                         ipAddress = ip,
                                         band = inferBand(iface, ssid, freq, currentMap["Layer2Interface"].orEmpty()),
                                         associatedTimeSeconds = timeStr.toLongOrNull() ?: 0L,
-                                        interfaceType = iface
+                                        interfaceType = iface,
+                                        downloadBytes = downloadBytes,
+                                        uploadBytes = uploadBytes,
+                                        totalTrafficBytes = totalTrafficBytes,
+                                        downloadRateBps = downloadRateBps,
+                                        uploadRateBps = uploadRateBps
                                     )
                                 )
                             }
@@ -418,6 +445,44 @@ object HiLinkXmlParser {
             return devices
         }
         return devices
+    }
+
+    private val DEVICE_DOWNLOAD_KEYS = listOf(
+        "TotalDownload", "DownloadBytes", "RxBytes", "RecvBytes", "DownBytes",
+        "Download", "DownFlow", "TotalRxBytes", "RecvFlow"
+    )
+    private val DEVICE_UPLOAD_KEYS = listOf(
+        "TotalUpload", "UploadBytes", "TxBytes", "SendBytes", "UpBytes",
+        "Upload", "UpFlow", "TotalTxBytes", "SendFlow"
+    )
+    private val DEVICE_TOTAL_KEYS = listOf(
+        "TotalBytes", "TotalTraffic", "TotalFlow", "Traffic", "DataUsage", "UsedFlow"
+    )
+    private val DEVICE_DOWN_RATE_KEYS = listOf(
+        "DownRate", "DownloadRate", "RxRate", "CurrentDownloadRate"
+    )
+    private val DEVICE_UP_RATE_KEYS = listOf(
+        "UpRate", "UploadRate", "TxRate", "CurrentUploadRate"
+    )
+
+    private fun firstLongFromMap(map: Map<String, String>, keys: List<String>): Long? {
+        for (candidate in keys) {
+            val match = map.entries.firstOrNull { it.key.equals(candidate, ignoreCase = true) }
+            val parsed = match?.value?.trim()?.toLongOrNull()
+            if (parsed != null && parsed >= 0L) return parsed
+        }
+        return null
+    }
+
+    private fun firstLongFromJson(obj: JSONObject, keys: List<String>): Long? {
+        val jsonKeys = obj.keys().asSequence().toList()
+        for (candidate in keys) {
+            val actualKey = jsonKeys.firstOrNull { it.equals(candidate, ignoreCase = true) } ?: continue
+            val raw = obj.optString(actualKey, "").trim()
+            val parsed = raw.toLongOrNull()
+            if (parsed != null && parsed >= 0L) return parsed
+        }
+        return null
     }
 
     private fun inferBand(

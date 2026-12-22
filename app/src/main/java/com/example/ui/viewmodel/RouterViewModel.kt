@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.BlockedDevice
 import com.example.data.model.ConnectedDevice
 import com.example.data.model.DashboardSnapshot
+import com.example.data.model.DataPlanSettings
 import com.example.data.model.RouterCredentials
 import com.example.data.model.RouterErrorType
 import com.example.data.model.RouterException
@@ -13,6 +14,7 @@ import com.example.data.model.WifiBand
 import com.example.data.network.HiLinkClient
 import com.example.data.network.LocalNetworkHelper
 import com.example.data.storage.CredentialStorage
+import com.example.data.storage.QuotaStorage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,6 +71,10 @@ data class RouterUiState(
     // Search & filter
     val searchQuery: String = "",
     val bandFilter: BandFilter = BandFilter.ALL,
+    // Data plan settings (saved locally)
+    val dataPlan: DataPlanSettings = DataPlanSettings(),
+    val showPlanSettingsDialog: Boolean = false,
+    val planSettingsError: String? = null,
     // Dialogs & feedback
     val pendingConfirm: PendingConfirmAction? = null,
     val feedbackBanner: FeedbackBanner? = null
@@ -95,6 +101,7 @@ data class RouterUiState(
 class RouterViewModel(application: Application) : AndroidViewModel(application) {
 
     private val storage = CredentialStorage(application)
+    private val quotaStorage = QuotaStorage(application)
     private val localNetworkHelper = LocalNetworkHelper(application)
     private val client = HiLinkClient(localNetworkHelper)
 
@@ -107,16 +114,60 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         val saved = storage.load()
-        if (saved != null) {
-            _uiState.update {
-                it.copy(
-                    hostInput = saved.host,
-                    usernameInput = saved.username,
-                    passwordInput = saved.password,
-                    hasSavedCredentials = true
-                )
-            }
+        val savedPlan = quotaStorage.load()
+        _uiState.update {
+            it.copy(
+                hostInput = saved?.host ?: it.hostInput,
+                usernameInput = saved?.username ?: it.usernameInput,
+                passwordInput = saved?.password ?: it.passwordInput,
+                hasSavedCredentials = saved != null,
+                dataPlan = savedPlan
+            )
         }
+    }
+
+    fun openPlanSettings() {
+        _uiState.update { it.copy(showPlanSettingsDialog = true, planSettingsError = null) }
+    }
+
+    fun dismissPlanSettings() {
+        _uiState.update { it.copy(showPlanSettingsDialog = false, planSettingsError = null) }
+    }
+
+    fun saveDataPlan(quotaGbText: String, renewalDayText: String) {
+        val normalizedGb = quotaGbText.trim().replace(',', '.')
+        val gb = normalizedGb.toDoubleOrNull()
+        if (gb == null || gb <= 0.0) {
+            _uiState.update { it.copy(planSettingsError = "أدخل حجم باقة صحيحًا أكبر من 0.") }
+            return
+        }
+        val day = renewalDayText.trim().toIntOrNull()
+        if (day == null || day !in 1..31) {
+            _uiState.update { it.copy(planSettingsError = "أدخل يوم تجديد بين 1 و31.") }
+            return
+        }
+        val settings = DataPlanSettings(quotaGb = gb, renewalDay = day)
+        quotaStorage.save(settings)
+        _uiState.update {
+            it.copy(
+                dataPlan = settings,
+                showPlanSettingsDialog = false,
+                planSettingsError = null
+            )
+        }
+        showBanner("تم حفظ إعدادات الباقة بنجاح.", isError = false)
+    }
+
+    fun clearDataPlan() {
+        quotaStorage.clear()
+        _uiState.update {
+            it.copy(
+                dataPlan = DataPlanSettings(),
+                showPlanSettingsDialog = false,
+                planSettingsError = null
+            )
+        }
+        showBanner("تم مسح إعدادات الباقة.", isError = false)
     }
 
     fun onHostChanged(value: String) {

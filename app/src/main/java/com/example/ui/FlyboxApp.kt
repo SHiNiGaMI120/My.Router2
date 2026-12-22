@@ -50,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.ui.components.ConfirmActionDialog
+import com.example.ui.components.DataPlanSettingsDialog
 import com.example.ui.components.FlyboxFeedbackBanner
 import com.example.ui.screens.BlockedDevicesScreen
 import com.example.ui.screens.ConnectedDevicesScreen
@@ -164,6 +165,7 @@ fun FlyboxApp(
                                     AppTab.DASHBOARD -> DashboardScreen(
                                         uiState = uiState,
                                         onRefreshClick = viewModel::refreshNow,
+                                        onSettingsClick = viewModel::openPlanSettings,
                                         onLogoutClick = viewModel::logout,
                                         onRebootClick = {
                                             viewModel.requestConfirmAction(PendingConfirmAction.RebootRouter)
@@ -293,6 +295,17 @@ fun FlyboxApp(
                 action = uiState.pendingConfirm,
                 onConfirm = viewModel::executePendingConfirmAction,
                 onDismiss = viewModel::dismissConfirmAction
+            )
+
+            // Local data plan & renewal day settings dialog
+            DataPlanSettingsDialog(
+                visible = uiState.showPlanSettingsDialog,
+                initialQuotaGb = uiState.dataPlan.quotaGb,
+                initialRenewalDay = uiState.dataPlan.renewalDay,
+                errorMessage = uiState.planSettingsError,
+                onSave = viewModel::saveDataPlan,
+                onClear = viewModel::clearDataPlan,
+                onDismiss = viewModel::dismissPlanSettings
             )
         }
     }
