@@ -280,15 +280,20 @@ class HiLinkClient(
         }
     }
 
-    /** Never sends __RequestVerificationToken on GET requests. */
-    private fun getRequest(host: String, path: String): Pair<Int, String> {
-        val request = Request.Builder()
+    private fun getRequest(
+        host: String,
+        path: String,
+        token: String? = peekAvailableToken()
+    ): Pair<Int, String> {
+        val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
             .get()
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "*/*")
-            .build()
-        return executeRaw(request)
+        if (!token.isNullOrBlank()) {
+            builder.header("__RequestVerificationToken", token)
+        }
+        return executeRaw(builder.build())
     }
 
     private fun postXmlRequest(
@@ -316,13 +321,13 @@ class HiLinkClient(
      */
     private fun refreshSessionAndToken(host: String): String {
         // Step 1: GET / solely to seed cookies in the host-bound CookieJar (never mix HTML CSRF tokens)
-        runCatching { getRequest(host, "/") }
+        runCatching { getRequest(host, "/", token = null) }
 
         // Clear any previously stored tokens before fetching SesTokInfo
         clearTokens()
 
         // Step 2: GET /api/webserver/SesTokInfo using the same CookieJar
-        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo")
+        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo", token = null)
         val errCode = HiLinkXmlParser.parseErrorCode(body)
         if (errCode != null && isAuthOrSessionError(errCode)) {
             throw mapHiLinkError(errCode)
@@ -353,7 +358,7 @@ class HiLinkClient(
      */
     private fun fetchFreshSesTokToken(host: String): String {
         clearTokens()
-        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo")
+        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo", token = null)
         val errCode = HiLinkXmlParser.parseErrorCode(body)
         if (errCode != null && isAuthOrSessionError(errCode)) {
             throw mapHiLinkError(errCode)
