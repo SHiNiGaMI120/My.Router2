@@ -284,7 +284,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun confirmDeleteSavedCredentials() {
         storage.clear()
-        client.clearSession(clearCredentials = true)
+        client.clearSession()
         stopAutoRefresh()
         _uiState.update {
             it.copy(
@@ -486,8 +486,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 val updatedSnapshot = client.setDeviceBlocked(
                     macAddress = macAddress,
                     hostName = hostName,
-                    block = block,
-                    targetSsid = targetSsid
+                    block = block
                 )
                 _uiState.update {
                     it.copy(
