@@ -921,8 +921,8 @@ class HiLinkClient(
                 )
             }
 
-            // Stage 2: Read full structure from multi-macfilter-settings-ex and try each payload A..E in order
-            // via POST /api/wlan/multi-macfilter-settings with a fresh SesTokInfo token per attempt.
+            // Stage 2: Build and send only the flat legacy E payload for all SSIDs.
+            // POST uses a fresh SesTokInfo token; the result is verified by re-reading the -ex endpoint.
             val initialExFilter = if (currentFilter.endpointUsed == MAC_FILTER_EX_ENDPOINT &&
                 HiLinkXmlParser.isExMacFilterXml(currentFilter.rawXml)
             ) {
@@ -1282,30 +1282,51 @@ class HiLinkClient(
         endpoint: String,
         label: String
     ): MonitoringFetchResult {
-        return try {
-            val (code, body) = getRequest(host, endpoint)
-            val errCode = HiLinkXmlParser.parseErrorCode(body)
-            when {
-                errCode != null -> MonitoringFetchResult(
-                    failureReason = "$label: كود خطأ $errCode (HTTP $code)"
+        fun attempt(): MonitoringFetchResult {
+            return try {
+                // Monitoring endpoints on this firmware require their own fresh token.
+                val freshToken = fetchFreshSesTokToken(host)
+                val (code, body) = getRequest(host, endpoint, token = freshToken)
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                when {
+                    errCode != null -> MonitoringFetchResult(
+                        failureReason = "$label: كود خطأ $errCode (HTTP $code)"
+                    )
+                    code !in 200..299 -> MonitoringFetchResult(
+                        failureReason = "$label: HTTP $code"
+                    )
+                    body.isBlank() -> MonitoringFetchResult(
+                        failureReason = "$label: رد فارغ (HTTP $code)"
+                    )
+                    else -> MonitoringFetchResult(body = body)
+                }
+            } catch (e: RouterException) {
+                MonitoringFetchResult(
+                    failureReason = "$label: ${e.errorCode?.let { "كود $it - " } ?: ""}${e.message}"
                 )
-                code !in 200..299 -> MonitoringFetchResult(
-                    failureReason = "$label: HTTP $code"
+            } catch (e: Exception) {
+                MonitoringFetchResult(
+                    failureReason = "$label: ${e.javaClass.simpleName}"
                 )
-                body.isBlank() -> MonitoringFetchResult(
-                    failureReason = "$label: رد فارغ (HTTP $code)"
-                )
-                else -> MonitoringFetchResult(body = body)
             }
-        } catch (e: RouterException) {
-            MonitoringFetchResult(
-                failureReason = "$label: ${e.errorCode?.let { "كود $it - " } ?: ""}${e.message}"
-            )
-        } catch (e: Exception) {
-            MonitoringFetchResult(
-                failureReason = "$label: ${e.javaClass.simpleName}"
-            )
         }
+
+        val first = attempt()
+        if (first.body != null) return first
+
+        // The Flybox may leave a stale keep-alive connection after monitoring calls.
+        // Evict the pool, wait briefly, then retry once with a newly fetched token.
+        client.connectionPool.evictAll()
+        try {
+            Thread.sleep(700L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return first
+        }
+        val retry = attempt()
+        return if (retry.body != null) retry else MonitoringFetchResult(
+            failureReason = "${first.failureReason}; إعادة المحاولة: ${retry.failureReason}"
+        )
     }
 
     private fun fetchDashboardSnapshotInternal(creds: RouterCredentials): DashboardSnapshot {

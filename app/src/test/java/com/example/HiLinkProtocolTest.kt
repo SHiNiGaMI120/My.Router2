@@ -89,6 +89,34 @@ class HiLinkProtocolTest {
     }
 
     @Test
+    fun macFilterAttempts_useOnlyLegacyFlatPayloadForAllNineSsids() {
+        val ssids = (0..8).map { index ->
+            SsidMacFilter(
+                index = index.toString(),
+                status = if (index == 0) 0 else 1,
+                entries = listOf(MacFilterEntry("AA:BB:CC:DD:EE:${"%02X".format(index)}", "Device$index"))
+            )
+        }
+        val attempts = HiLinkXmlParser.buildMacFilterAttemptPayloads(
+            rawExXml = "<response/>",
+            ssidFilters = ssids,
+            targetSsidIndex = "0",
+            targetMac = "11:22:33:44:55:66",
+            targetHostName = "GuestPC",
+            block = true
+        )
+
+        assertEquals(1, attempts.size)
+        assertTrue(attempts.single().first.startsWith("E:"))
+        val xml = attempts.single().second
+        assertEquals(9, "<Index>".toRegex().findAll(xml).count())
+        assertEquals(9, "<WifiMacFilterStatus>2</WifiMacFilterStatus>".toRegex().findAll(xml).count())
+        assertTrue(xml.contains("<WifiMacFilterMac0>11:22:33:44:55:66</WifiMacFilterMac0>"))
+        assertTrue(xml.contains("<wifihostname0>GuestPC</wifihostname0>"))
+        assertFalse(xml.contains("<macfilters"))
+    }
+
+    @Test
     fun formatters_produceReadableArabicAndUnits() {
         assertEquals("2 س 5 د", LocalNetworkHelper.formatDurationArabic(7500))
         assertEquals("1.50 GB", LocalNetworkHelper.formatBytes((1.5 * 1024 * 1024 * 1024).toLong()))

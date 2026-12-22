@@ -1244,18 +1244,8 @@ object HiLinkXmlParser {
     }
 
     /**
-     * Builds the ordered list of (attemptName, xmlPayload) candidates to send to
-     * /api/wlan/multi-macfilter-settings, all representing the exact same requested
-     * state while preserving unrelated entries and removing duplicate payloads:
-     *
-     * A) Full structure from -ex after add/remove with WifiMacFilterMacN/wifihostnameN
-     *    inside every <wifimacblacklist> renumbered sequentially from 0 with no gaps.
-     * B) Same renumbered structure containing ONLY the target <Ssid> inside <Ssids>,
-     *    preserving root <enable> and <wifimacfilterstatus>.
-     * C) Full renumbered structure without root <enable>.
-     * D) Full renumbered structure prefixed with the UTF-8 XML declaration.
-     * E) Flat legacy format for ALL SSIDs in [ssidFilters] with WifiMacFilterStatus=2
-     *    and all read WifiMacFilterMac0..N / wifihostname0..N slots, modifying only [targetSsidIndex].
+     * The router's legacy endpoint accepts only the flat E format. Preserve every
+     * SSID returned by the -ex read and modify only the requested SSID.
      */
     fun buildMacFilterAttemptPayloads(
         rawExXml: String,
@@ -1265,56 +1255,15 @@ object HiLinkXmlParser {
         targetHostName: String,
         block: Boolean
     ): List<Pair<String, String>> {
-        val normalizedMac = targetMac.trim().uppercase(Locale.US)
-        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
-        val candidates = mutableListOf<Pair<String, String>>()
-
-        if (rawExXml.isNotBlank()) {
-            val baseRequest = normalizeToRequestRoot(stripXmlDeclaration(rawExXml))
-            val variantA = if (isWhitelistBlacklistExXml(baseRequest)) {
-                renumberWhitelistBlacklistPayload(
-                    requestXml = baseRequest,
-                    targetSsidIndex = targetSsidIndex,
-                    normalizedMac = normalizedMac,
-                    cleanHostName = cleanHostName,
-                    block = block
-                )
-            } else {
-                stripXmlDeclaration(
-                    patchRawMacFilterXml(
-                        rawXml = baseRequest,
-                        targetSsidIndex = targetSsidIndex,
-                        targetMac = normalizedMac,
-                        targetHostName = cleanHostName,
-                        block = block
-                    )
-                )
-            }
-            val variantB = keepOnlyTargetSsid(variantA, targetSsidIndex)
-            val variantC = removeRootEnableTag(variantA)
-            val variantD = """<?xml version="1.0" encoding="UTF-8"?>$variantA"""
-
-            candidates.add("A: كامل مُرقّم" to variantA)
-            candidates.add("B: SSID مستهدف فقط" to variantB)
-            candidates.add("C: كامل بدون enable" to variantC)
-            candidates.add("D: كامل بإعلان XML" to variantD)
-        }
-
-        if (ssidFilters.isNotEmpty()) {
-            val variantE = buildLegacyFlatAllSsidsXml(
-                ssidFilters = ssidFilters,
-                targetSsidIndex = targetSsidIndex,
-                normalizedMac = normalizedMac,
-                cleanHostName = cleanHostName,
-                block = block
-            )
-            candidates.add("E: legacy مسطّحة لكل الشبكات" to variantE)
-        }
-
-        val seenBodies = mutableSetOf<String>()
-        return candidates.filter { (_, body) ->
-            body.isNotBlank() && seenBodies.add(body)
-        }
+        if (ssidFilters.isEmpty()) return emptyList()
+        val payload = buildLegacyFlatAllSsidsXml(
+            ssidFilters = ssidFilters,
+            targetSsidIndex = targetSsidIndex,
+            normalizedMac = targetMac.trim().uppercase(Locale.US),
+            cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32),
+            block = block
+        )
+        return listOf("E: legacy مسطّحة لكل الشبكات" to payload)
     }
 
     private fun stripXmlDeclaration(xml: String): String {
