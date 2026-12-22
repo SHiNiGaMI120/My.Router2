@@ -135,14 +135,34 @@ class HiLinkClient(
         }
     }
 
-    private fun replaceTokenPair(tokenOne: String?, tokenTwo: String?) {
+    private fun updateTokenPair(tokenOne: String?, tokenTwo: String?) {
+        val cleanOne = tokenOne?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanTwo = tokenTwo?.trim()?.takeIf { it.isNotEmpty() }
         synchronized(tokenLock) {
-            latestTokenOne = tokenOne?.trim()?.takeIf { it.isNotEmpty() }
-            latestTokenTwo = tokenTwo?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanOne != null) {
+                latestTokenOne = cleanOne
+            }
+            if (cleanTwo != null) {
+                latestTokenTwo = cleanTwo
+            }
         }
     }
 
-    private fun takeLatestPostToken(): String? {
+    private fun consumePostToken(): String? {
+        return synchronized(tokenLock) {
+            val token = latestTokenOne ?: latestTokenTwo
+            latestTokenOne = if (latestTokenOne != null) latestTokenTwo else null
+            latestTokenTwo = null
+            token
+        }
+    }
+
+    private fun consumeOrFetchPostToken(host: String): String {
+        consumePostToken()?.let { return it }
+        return fetchFreshSesTokToken(host)
+    }
+
+    private fun peekAvailableToken(): String? {
         return synchronized(tokenLock) {
             latestTokenOne ?: latestTokenTwo
         }
@@ -161,7 +181,7 @@ class HiLinkClient(
     }
 
     /**
-     * Replaces the stored TokenOne/TokenTwo pair completely whenever the response supplies verification tokens.
+     * Updates only the token slot(s) present in the response without wiping the other existing token.
      */
     private fun captureResponseMeta(response: Response) {
         val headerOne = response.header("__RequestVerificationTokenone")?.trim()
@@ -169,12 +189,12 @@ class HiLinkClient(
         val headerSingle = response.header("__RequestVerificationToken")?.trim()
 
         if (!headerOne.isNullOrBlank() || !headerTwo.isNullOrBlank()) {
-            replaceTokenPair(headerOne, headerTwo)
+            updateTokenPair(headerOne, headerTwo)
         } else if (!headerSingle.isNullOrBlank()) {
             val parts = headerSingle.split("#", ",")
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
-            replaceTokenPair(parts.getOrNull(0), parts.getOrNull(1))
+            updateTokenPair(parts.getOrNull(0), parts.getOrNull(1))
         }
     }
 
@@ -255,7 +275,7 @@ class HiLinkClient(
         host: String,
         path: String,
         xmlBody: String,
-        token: String? = takeLatestPostToken()
+        token: String? = consumePostToken()
     ): Pair<Int, String> {
         val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
@@ -289,13 +309,13 @@ class HiLinkClient(
             if (info != null) {
                 applySesInfo(host, info.sesInfo)
                 if (info.tokInfo.isNotBlank()) {
-                    replaceTokenPair(info.tokInfo, null)
+                    updateTokenPair(info.tokInfo, null)
                     return info.tokInfo
                 }
             }
         }
 
-        takeLatestPostToken()?.let { return it }
+        peekAvailableToken()?.let { return it }
 
         throw RouterException(
             type = RouterErrorType.TOKEN_ERROR,
@@ -318,7 +338,6 @@ class HiLinkClient(
             if (info != null) {
                 applySesInfo(host, info.sesInfo)
                 if (info.tokInfo.isNotBlank()) {
-                    replaceTokenPair(info.tokInfo, null)
                     return info.tokInfo
                 }
             }
@@ -454,7 +473,7 @@ class HiLinkClient(
     private fun attemptScramLogin(credentials: RouterCredentials): Boolean {
         val firstNonce = ScramSha256.generateClientNonce()
         val challengeXml = HiLinkXmlParser.buildChallengeLoginXml(credentials.username, firstNonce)
-        val challengeToken = fetchFreshSesTokToken(credentials.host)
+        val challengeToken = consumeOrFetchPostToken(credentials.host)
         val (challengeCode, challengeBody) = postXmlRequest(
             credentials.host,
             "/api/user/challenge_login",
@@ -524,8 +543,8 @@ class HiLinkClient(
             clientProofHex = scram.clientProofHex,
             finalNonce = challenge.serverNonce
         )
-        // Use the TokenOne rotated by challenge_login's response directly
-        val authToken = takeLatestPostToken() ?: fetchFreshSesTokToken(credentials.host)
+        // Consume TokenOne rotated by challenge_login (shifting TokenTwo into TokenOne); fetch SesTokInfo if empty
+        val authToken = consumeOrFetchPostToken(credentials.host)
         val (authCode, authBody) = postXmlRequest(
             credentials.host,
             "/api/user/authentication_login",
@@ -562,7 +581,7 @@ class HiLinkClient(
     }
 
     private fun attemptLegacyLogin(credentials: RouterCredentials) {
-        val token = fetchFreshSesTokToken(credentials.host)
+        val token = consumeOrFetchPostToken(credentials.host)
         val encodedPass = ScramSha256.legacyEncodedPassword(
             username = credentials.username,
             password = credentials.password,
