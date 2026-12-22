@@ -214,7 +214,7 @@ class HiLinkClient(
         }
     }
 
-    private fun getRequest(host: String, path: String, token: String? = nextTokenOrNull()): Pair<Int, String> {
+    private fun getRequest(host: String, path: String, token: String? = peekTokenOrNull()): Pair<Int, String> {
         val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
             .get()
@@ -284,6 +284,39 @@ class HiLinkClient(
         throw RouterException(
             type = RouterErrorType.TOKEN_ERROR,
             message = "تعذّر الحصول على رمز الجلسة (SesTokInfo) من الراوتر. تحقق من توافق عنوان الإدارة."
+        )
+    }
+
+    /**
+     * Fetches a fresh verification token from /api/webserver/SesTokInfo
+     * while preserving the active CookieJar session cookies.
+     */
+    private fun fetchFreshSesTokToken(host: String): String {
+        val (code, body) = getRequest(host, "/api/webserver/SesTokInfo", token = null)
+        val errCode = HiLinkXmlParser.parseErrorCode(body)
+        if (errCode != null && isAuthOrSessionError(errCode)) {
+            throw mapHiLinkError(errCode)
+        }
+        if (code in 200..299 && errCode == null) {
+            val info = HiLinkXmlParser.parseSesTokInfo(body)
+            if (info != null) {
+                if (info.sesInfo.isNotBlank()) {
+                    val parts = info.sesInfo.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        saveCookiePair(parts[0], parts[1])
+                    } else {
+                        saveCookiePair("SessionID", info.sesInfo)
+                    }
+                }
+                if (info.tokInfo.isNotBlank()) {
+                    return info.tokInfo
+                }
+            }
+        }
+        peekTokenOrNull()?.let { return it }
+        throw RouterException(
+            type = RouterErrorType.TOKEN_ERROR,
+            message = "تعذّر الحصول على رمز تحقق جديد من SesTokInfo (HTTP $code)."
         )
     }
 
@@ -518,8 +551,14 @@ class HiLinkClient(
 
     suspend fun rebootRouter() = withContext(Dispatchers.IO) {
         executeWithAutoRelogin { creds ->
+            val freshToken = fetchFreshSesTokToken(creds.host)
             val xmlPayload = HiLinkXmlParser.buildRebootXml()
-            val (code, body) = postXmlRequest(creds.host, "/api/device/control", xmlPayload)
+            val (code, body) = postXmlRequest(
+                host = creds.host,
+                path = "/api/device/control",
+                xmlBody = xmlPayload,
+                token = freshToken
+            )
             val errCode = HiLinkXmlParser.parseErrorCode(body)
             if (errCode != null) {
                 throw mapHiLinkError(errCode)
@@ -571,7 +610,7 @@ class HiLinkClient(
             val (traffic, trafficEndpoint) = fetchTrafficStats(creds.host, notes)
 
             // 3. MAC filter blacklist state
-            val macFilterState = fetchMacFilterStateInternal(creds.host)
+            val macFilterState = fetchMacFilterStateInternal(creds.host, notes = notes)
             if (macFilterState.usedFallbackEndpoint) {
                 notes.add("استُخدم المسار البديل لفلترة MAC: ${macFilterState.endpointUsed}")
             }
@@ -637,86 +676,87 @@ class HiLinkClient(
                 )
             }
 
-            val currentFilter = fetchMacFilterStateInternal(creds.host)
-            val appliedSsidCount = if (currentFilter.ssidFilters.isNotEmpty()) {
-                currentFilter.ssidFilters.size
-            } else {
-                1
+            var currentFilter = fetchMacFilterStateInternal(creds.host, throwOnReadFailure = true)
+            var endpoint = currentFilter.endpointUsed
+            var appliedSsidCount = currentFilter.ssidFilters.size.coerceAtLeast(1)
+
+            var token = nextTokenOrNull() ?: fetchFreshSesTokToken(creds.host)
+            var payload = HiLinkXmlParser.buildUpdatedMacFilterXml(
+                currentState = currentFilter,
+                targetMac = cleanMac,
+                targetHostName = hostName,
+                block = block,
+                useExNestedFormat = endpoint.endsWith("-ex")
+            )
+
+            var (code, body) = postXmlRequest(creds.host, endpoint, payload, token = token)
+            var errCode = HiLinkXmlParser.parseErrorCode(body)
+            if (errCode == "125002" || errCode == "125003" || errCode == "100003") {
+                throw mapHiLinkError(errCode)
             }
-            val endpointsToTry = listOf(
-                currentFilter.endpointUsed,
-                if (currentFilter.endpointUsed.endsWith("-ex")) {
-                    "/api/wlan/multi-macfilter-settings"
-                } else {
-                    "/api/wlan/multi-macfilter-settings-ex"
+
+            // Only fall back from -ex to legacy endpoint if -ex specifically returned HTTP 404 or 405
+            if (endpoint == MAC_FILTER_EX_ENDPOINT && (code == 404 || code == 405)) {
+                val legacyEndpoint = MAC_FILTER_LEGACY_ENDPOINT
+                val legacyRead = fetchMacFilterSingleEndpoint(creds.host, legacyEndpoint)
+                if (legacyRead != null) {
+                    currentFilter = HiLinkXmlParser.parseMacFilterState(
+                        xml = legacyRead.body,
+                        endpointUsed = legacyEndpoint,
+                        usedFallback = true
+                    )
                 }
-            ).distinct()
-
-            var lastError: RouterException? = null
-            var succeeded = false
-            var succeededEndpoint = ""
-
-            for (endpoint in endpointsToTry) {
-                val useNestedFormat = endpoint.endsWith("-ex") &&
-                    currentFilter.ssidFilters.any { it.macSlotFormat == com.example.data.model.MacSlotFormat.INDEXED_LIST_EX }
-                val payload = HiLinkXmlParser.buildUpdatedMacFilterXml(
+                endpoint = legacyEndpoint
+                appliedSsidCount = currentFilter.ssidFilters.size.coerceAtLeast(1)
+                token = nextTokenOrNull() ?: fetchFreshSesTokToken(creds.host)
+                payload = HiLinkXmlParser.buildUpdatedMacFilterXml(
                     currentState = currentFilter,
                     targetMac = cleanMac,
                     targetHostName = hostName,
                     block = block,
-                    useExNestedFormat = useNestedFormat
+                    useExNestedFormat = false
                 )
-
-                val (code, body) = postXmlRequest(creds.host, endpoint, payload)
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                val fallbackResp = postXmlRequest(creds.host, endpoint, payload, token = token)
+                code = fallbackResp.first
+                body = fallbackResp.second
+                errCode = HiLinkXmlParser.parseErrorCode(body)
                 if (errCode == "125002" || errCode == "125003" || errCode == "100003") {
                     throw mapHiLinkError(errCode)
                 }
-
-                if (errCode == null && code in 200..299 && HiLinkXmlParser.isOkResponse(body)) {
-                    // Re-read the blacklist from the router to confirm the change actually persisted
-                    val verifiedState = fetchMacFilterStateInternal(creds.host)
-                    val isNowBlocked = verifiedState.allBlockedDevices().any {
-                        it.macAddress.equals(cleanMac, ignoreCase = true)
-                    }
-                    if (isNowBlocked == block) {
-                        succeeded = true
-                        succeededEndpoint = endpoint
-                        break
-                    } else {
-                        val actionWord = if (block) "إضافة الجهاز إلى" else "إزالة الجهاز من"
-                        lastError = RouterException(
-                            type = RouterErrorType.API_ERROR,
-                            message = "أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر بعد إعادة القراءة | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
-                        )
-                    }
-                } else if (errCode != null) {
-                    val base = mapHiLinkError(errCode)
-                    lastError = RouterException(
-                        type = base.type,
-                        message = "${base.message} | endpoint=$endpoint | كود=$errCode | HTTP=$code | عدد SSID=$appliedSsidCount",
-                        errorCode = errCode,
-                        cause = base
-                    )
-                } else {
-                    lastError = RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "رفض الراوتر تعديل قائمة الحظر | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
-                    )
-                }
             }
 
-            if (!succeeded) {
-                throw lastError ?: RouterException(
+            if (errCode == null && code in 200..299 && HiLinkXmlParser.isOkResponse(body)) {
+                // Re-read the blacklist from the router to confirm the change actually persisted
+                val verifiedState = fetchMacFilterStateInternal(creds.host)
+                val isNowBlocked = verifiedState.allBlockedDevices().any {
+                    it.macAddress.equals(cleanMac, ignoreCase = true)
+                }
+                if (isNowBlocked != block) {
+                    val actionWord = if (block) "إضافة الجهاز إلى" else "إزالة الجهاز من"
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "أرجع الراوتر OK لكن تعذّر تأكيد $actionWord قائمة الحظر بعد إعادة القراءة | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
+                    )
+                }
+            } else if (errCode != null) {
+                val base = mapHiLinkError(errCode)
+                throw RouterException(
+                    type = base.type,
+                    message = "${base.message} | endpoint=$endpoint | كود=$errCode | HTTP=$code | عدد SSID=$appliedSsidCount",
+                    errorCode = errCode,
+                    cause = base
+                )
+            } else {
+                throw RouterException(
                     type = RouterErrorType.API_ERROR,
-                    message = "تعذّر تحديث قائمة الحظر | endpoints=${endpointsToTry.joinToString(", ")} | عدد SSID=$appliedSsidCount"
+                    message = "رفض الراوتر تعديل قائمة الحظر | endpoint=$endpoint | HTTP=$code | عدد SSID=$appliedSsidCount"
                 )
             }
 
             fetchDashboardSnapshotInternal(creds).let { snapshot ->
                 snapshot.copy(
                     diagnostics = snapshot.diagnostics.copy(
-                        macFilterEndpoint = succeededEndpoint.ifBlank { snapshot.diagnostics.macFilterEndpoint }
+                        macFilterEndpoint = endpoint.ifBlank { snapshot.diagnostics.macFilterEndpoint }
                     )
                 )
             }
@@ -724,31 +764,77 @@ class HiLinkClient(
     }
 
     private fun fetchTrafficStats(host: String, notes: MutableList<String>): Pair<TrafficStats, String> {
-        val monthBody = runCatching {
-            val (c, b) = getRequest(host, "/api/monitoring/month-statistics")
-            if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
-        }.getOrNull()
-        if (monthBody != null) {
-            val monthly = HiLinkXmlParser.parseMonthStatistics(monthBody)
+        val monthResult = readMonitoringXmlWithReason(
+            host = host,
+            endpoint = "/api/monitoring/month-statistics",
+            label = "month-statistics"
+        )
+        if (monthResult.body != null) {
+            val monthly = HiLinkXmlParser.parseMonthStatistics(monthResult.body)
             if (monthly.isAvailable) {
                 return monthly to "/api/monitoring/month-statistics"
             }
+            val tags = extractSafeTagNames(monthResult.body)
+            notes.add("month-statistics: بيانات غير متاحة أو فارغة [$tags]")
+        } else if (monthResult.failureReason != null) {
+            notes.add(monthResult.failureReason)
         }
 
-        val cumulativeBody = runCatching {
-            val (c, b) = getRequest(host, "/api/monitoring/traffic-statistics")
-            if (c in 200..299 && HiLinkXmlParser.parseErrorCode(b) == null) b else null
-        }.getOrNull()
-        if (cumulativeBody != null) {
-            val cumulative = HiLinkXmlParser.parseTrafficStats(cumulativeBody)
+        val cumulativeResult = readMonitoringXmlWithReason(
+            host = host,
+            endpoint = "/api/monitoring/traffic-statistics",
+            label = "traffic-statistics"
+        )
+        if (cumulativeResult.body != null) {
+            val cumulative = HiLinkXmlParser.parseTrafficStats(cumulativeResult.body)
             if (cumulative.isAvailable) {
-                notes.add("إحصائيات الشهر غير متاحة، يُعرض الإجمالي المتراكم من /api/monitoring/traffic-statistics.")
+                notes.add("يُعرض الإجمالي المتراكم من /api/monitoring/traffic-statistics.")
                 return cumulative to "/api/monitoring/traffic-statistics"
             }
+            val tags = extractSafeTagNames(cumulativeResult.body)
+            notes.add("traffic-statistics: بيانات غير متاحة أو فارغة [$tags]")
+        } else if (cumulativeResult.failureReason != null) {
+            notes.add(cumulativeResult.failureReason)
         }
 
-        notes.add("إحصائيات الاستهلاك غير متاحة في هذا الفيرموير.")
+        notes.add("فشل جلب الاستهلاك من month-statistics وtraffic-statistics معًا.")
         return TrafficStats(isAvailable = false) to "غير متاح"
+    }
+
+    private data class MonitoringFetchResult(
+        val body: String? = null,
+        val failureReason: String? = null
+    )
+
+    private fun readMonitoringXmlWithReason(
+        host: String,
+        endpoint: String,
+        label: String
+    ): MonitoringFetchResult {
+        return try {
+            val (code, body) = getRequest(host, endpoint)
+            val errCode = HiLinkXmlParser.parseErrorCode(body)
+            when {
+                errCode != null -> MonitoringFetchResult(
+                    failureReason = "$label: كود خطأ $errCode (HTTP $code)"
+                )
+                code !in 200..299 -> MonitoringFetchResult(
+                    failureReason = "$label: HTTP $code"
+                )
+                body.isBlank() -> MonitoringFetchResult(
+                    failureReason = "$label: رد فارغ (HTTP $code)"
+                )
+                else -> MonitoringFetchResult(body = body)
+            }
+        } catch (e: RouterException) {
+            MonitoringFetchResult(
+                failureReason = "$label: ${e.errorCode?.let { "كود $it - " } ?: ""}${e.message}"
+            )
+        } catch (e: Exception) {
+            MonitoringFetchResult(
+                failureReason = "$label: ${e.javaClass.simpleName}"
+            )
+        }
     }
 
     private fun fetchDashboardSnapshotInternal(creds: RouterCredentials): DashboardSnapshot {
@@ -773,7 +859,7 @@ class HiLinkClient(
 
         val (traffic, trafficEndpoint) = fetchTrafficStats(creds.host, notes)
 
-        val macFilterState = fetchMacFilterStateInternal(creds.host)
+        val macFilterState = fetchMacFilterStateInternal(creds.host, notes = notes)
         val blockedDevices = macFilterState.allBlockedDevices()
         val blockedMacSet = blockedDevices.map { it.macAddress }.toSet()
 
@@ -806,28 +892,90 @@ class HiLinkClient(
         )
     }
 
-    private fun fetchMacFilterStateInternal(host: String): MacFilterState {
-        val result = fetchFirstWorkingGet(
-            host = host,
-            endpoints = listOf(
-                "/api/wlan/multi-macfilter-settings-ex",
-                "/api/wlan/multi-macfilter-settings"
-            ),
-            throwOnAuthError = true
-        )
-        return if (result != null) {
-            HiLinkXmlParser.parseMacFilterState(
-                xml = result.body,
-                endpointUsed = result.endpoint,
-                usedFallback = result.usedFallback
-            )
+    private fun fetchMacFilterSingleEndpoint(host: String, endpoint: String): EndpointResponse? {
+        val (code, body) = getRequest(host, endpoint)
+        val errCode = HiLinkXmlParser.parseErrorCode(body)
+        if (errCode != null) {
+            if (isAuthOrSessionError(errCode)) {
+                throw mapHiLinkError(errCode)
+            }
+            return null
+        }
+        return if (code in 200..299 && body.isNotBlank()) {
+            EndpointResponse(endpoint = endpoint, body = body, usedFallback = true)
         } else {
-            MacFilterState(
-                endpointUsed = "/api/wlan/multi-macfilter-settings",
+            null
+        }
+    }
+
+    private fun fetchMacFilterStateInternal(
+        host: String,
+        throwOnReadFailure: Boolean = false,
+        notes: MutableList<String>? = null
+    ): MacFilterState {
+        val (exCode, exBody) = getRequest(host, MAC_FILTER_EX_ENDPOINT)
+        val exErrCode = HiLinkXmlParser.parseErrorCode(exBody)
+        if (exErrCode != null && isAuthOrSessionError(exErrCode)) {
+            throw mapHiLinkError(exErrCode)
+        }
+        if (exErrCode == null && exCode in 200..299 && exBody.isNotBlank()) {
+            return HiLinkXmlParser.parseMacFilterState(
+                xml = exBody,
+                endpointUsed = MAC_FILTER_EX_ENDPOINT,
+                usedFallback = false
+            )
+        }
+
+        // Fall back to legacy endpoint ONLY if -ex returned HTTP 404 or 405
+        if (exCode == 404 || exCode == 405) {
+            notes?.add("المسار $MAC_FILTER_EX_ENDPOINT أرجع HTTP $exCode، جارٍ تجربة $MAC_FILTER_LEGACY_ENDPOINT.")
+            val (legCode, legBody) = getRequest(host, MAC_FILTER_LEGACY_ENDPOINT)
+            val legErrCode = HiLinkXmlParser.parseErrorCode(legBody)
+            if (legErrCode != null && isAuthOrSessionError(legErrCode)) {
+                throw mapHiLinkError(legErrCode)
+            }
+            if (legErrCode == null && legCode in 200..299 && legBody.isNotBlank()) {
+                return HiLinkXmlParser.parseMacFilterState(
+                    xml = legBody,
+                    endpointUsed = MAC_FILTER_LEGACY_ENDPOINT,
+                    usedFallback = true
+                )
+            }
+            val msg = "تعذّر قراءة قائمة الحظر من $MAC_FILTER_EX_ENDPOINT (HTTP $exCode) و$MAC_FILTER_LEGACY_ENDPOINT (HTTP $legCode${legErrCode?.let { " | كود=$it" } ?: ""})."
+            if (throwOnReadFailure) {
+                throw RouterException(
+                    type = RouterErrorType.API_ERROR,
+                    message = msg,
+                    errorCode = legErrCode
+                )
+            }
+            notes?.add(msg)
+            return MacFilterState(
+                endpointUsed = MAC_FILTER_LEGACY_ENDPOINT,
                 ssidFilters = emptyList(),
                 usedFallbackEndpoint = true
             )
         }
+
+        val exFailure = "تعذّر قراءة قائمة الحظر من $MAC_FILTER_EX_ENDPOINT | HTTP=$exCode${exErrCode?.let { " | كود=$it" } ?: ""}"
+        if (throwOnReadFailure) {
+            throw RouterException(
+                type = if (exErrCode != null) mapHiLinkError(exErrCode).type else RouterErrorType.API_ERROR,
+                message = exFailure,
+                errorCode = exErrCode
+            )
+        }
+        notes?.add(exFailure)
+        return MacFilterState(
+            endpointUsed = MAC_FILTER_EX_ENDPOINT,
+            ssidFilters = emptyList(),
+            usedFallbackEndpoint = false
+        )
+    }
+
+    companion object {
+        private const val MAC_FILTER_EX_ENDPOINT = "/api/wlan/multi-macfilter-settings-ex"
+        private const val MAC_FILTER_LEGACY_ENDPOINT = "/api/wlan/multi-macfilter-settings"
     }
 
     private data class EndpointResponse(
@@ -869,7 +1017,8 @@ class HiLinkClient(
     ): T {
         val creds = currentCredentials ?: throw RouterException(
             type = RouterErrorType.SESSION_EXPIRED,
-            message = "انتهت الجلسة. يرجى تسجيل الدخول مجددًا."
+            message = "انتهت الجلسة. يرجى تسجيل الدخول مجددًا.",
+            reloginFailed = true
         )
         ensureLocalWifiReady(creds.host)
 
@@ -881,8 +1030,18 @@ class HiLinkClient(
                 e.type == RouterErrorType.UNAUTHORIZED
             if (!shouldRelogin) throw e
 
-            authMutex.withLock {
-                loginInternal(creds)
+            try {
+                authMutex.withLock {
+                    loginInternal(creds)
+                }
+            } catch (reloginError: RouterException) {
+                throw RouterException(
+                    type = reloginError.type,
+                    message = reloginError.message,
+                    errorCode = reloginError.errorCode,
+                    cause = reloginError,
+                    reloginFailed = true
+                )
             }
             // Retry exactly once after fresh login
             block(creds)

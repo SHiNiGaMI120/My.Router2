@@ -383,7 +383,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 )
             } catch (e: RouterException) {
                 _uiState.update { it.copy(isRebooting = false) }
-                if (e.type == RouterErrorType.SESSION_EXPIRED || e.type == RouterErrorType.UNAUTHORIZED) {
+                if (e.reloginFailed) {
                     _uiState.update {
                         it.copy(
                             isAuthenticated = false,

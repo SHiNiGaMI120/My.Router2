@@ -25,7 +25,8 @@ class RouterException(
     val type: RouterErrorType,
     override val message: String,
     val errorCode: String? = null,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    val reloginFailed: Boolean = false
 ) : Exception(message, cause)
 
 data class RouterCredentials(
@@ -94,12 +95,18 @@ data class SsidMacFilter(
     val status: Int, // 0 = disabled, 1 = whitelist, 2 = blacklist
     val entries: List<MacFilterEntry>,
     val extraFields: Map<String, String> = emptyMap(),
-    val macSlotFormat: MacSlotFormat = MacSlotFormat.INDEXED_LEGACY
+    val macSlotFormat: MacSlotFormat = MacSlotFormat.INDEXED_LEGACY,
+    val indexTagName: String = "Index",
+    val statusTagName: String = "WifiMacFilterStatus",
+    val macFiltersTagName: String = "macfilters",
+    val macFilterItemTagName: String = "macfilter",
+    val macValueTagName: String = "value",
+    val macHostTagName: String = "hostname"
 )
 
 enum class MacSlotFormat {
     INDEXED_LEGACY, // WifiMacFilterMac0 + wifihostname0
-    INDEXED_LIST_EX // nested macfilters/macfilter or WifiMacFilterMacX
+    INDEXED_LIST_EX // nested macfilters/macfilter (including empty <macfilters/>)
 }
 
 data class MacFilterState(

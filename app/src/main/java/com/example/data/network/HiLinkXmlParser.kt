@@ -204,21 +204,19 @@ object HiLinkXmlParser {
     fun parseTrafficStats(xml: String): TrafficStats {
         val flat = parseFlatMap(xml)
         if (flat.isEmpty()) return TrafficStats(isAvailable = false)
-        val currDown = flat["CurrentDownload"]?.toLongOrNull() ?: 0L
-        val currUp = flat["CurrentUpload"]?.toLongOrNull() ?: 0L
-        val totalDown = flat["TotalDownload"]?.toLongOrNull() ?: 0L
-        val totalUp = flat["TotalUpload"]?.toLongOrNull() ?: 0L
+        val currDownRaw = flat["CurrentDownload"]?.toLongOrNull()
+        val currUpRaw = flat["CurrentUpload"]?.toLongOrNull()
+        val totalDownRaw = flat["TotalDownload"]?.toLongOrNull()
+        val totalUpRaw = flat["TotalUpload"]?.toLongOrNull()
         val currTime = flat["CurrentConnectTime"]?.toLongOrNull() ?: 0L
         val downRate = flat["CurrentDownloadRate"]?.toLongOrNull() ?: 0L
         val upRate = flat["CurrentUploadRate"]?.toLongOrNull() ?: 0L
-        val hasAny = flat.containsKey("TotalDownload") ||
-            flat.containsKey("CurrentDownload") ||
-            flat.containsKey("TotalUpload")
+        val hasAny = totalDownRaw != null || currDownRaw != null || totalUpRaw != null || currUpRaw != null
         return TrafficStats(
-            currentDownloadBytes = currDown,
-            currentUploadBytes = currUp,
-            totalDownloadBytes = totalDown,
-            totalUploadBytes = totalUp,
+            currentDownloadBytes = currDownRaw ?: 0L,
+            currentUploadBytes = currUpRaw ?: 0L,
+            totalDownloadBytes = totalDownRaw ?: 0L,
+            totalUploadBytes = totalUpRaw ?: 0L,
             currentConnectSeconds = currTime,
             downloadRateBps = downRate,
             uploadRateBps = upRate,
@@ -230,12 +228,13 @@ object HiLinkXmlParser {
     fun parseMonthStatistics(xml: String): TrafficStats {
         val flat = parseFlatMap(xml)
         if (flat.isEmpty()) return TrafficStats(isAvailable = false)
-        val monthDown = flat["CurrentMonthDownload"]?.toLongOrNull() ?: 0L
-        val monthUp = flat["CurrentMonthUpload"]?.toLongOrNull() ?: 0L
+        val monthDownRaw = flat["CurrentMonthDownload"]?.toLongOrNull()
+        val monthUpRaw = flat["CurrentMonthUpload"]?.toLongOrNull()
         val monthDuration = (flat["MonthDuration"] ?: flat["CurrentConnectTime"])
             ?.toLongOrNull() ?: 0L
-        val hasAny = flat.containsKey("CurrentMonthDownload") ||
-            flat.containsKey("CurrentMonthUpload")
+        val hasAny = monthDownRaw != null || monthUpRaw != null
+        val monthDown = monthDownRaw ?: 0L
+        val monthUp = monthUpRaw ?: 0L
         return TrafficStats(
             currentDownloadBytes = monthDown,
             currentUploadBytes = monthUp,
@@ -457,6 +456,11 @@ object HiLinkXmlParser {
 
         var inSsid = false
         var inNestedMacFilter = false
+        var sawMacFiltersTag = false
+        var macFiltersTagName = "macfilters"
+        var macFilterItemTagName = "macfilter"
+        var macValueTagName = "value"
+        var macHostTagName = "hostname"
         var currentTag: String? = null
         val textBuffer = StringBuilder()
 
@@ -474,13 +478,28 @@ object HiLinkXmlParser {
                         when {
                             tag.equals("Ssid", ignoreCase = true) -> {
                                 inSsid = true
+                                inNestedMacFilter = false
+                                sawMacFiltersTag = false
+                                macFiltersTagName = "macfilters"
+                                macFilterItemTagName = "macfilter"
+                                macValueTagName = "value"
+                                macHostTagName = "hostname"
                                 ssidFields = linkedMapOf()
                                 nestedEntries = mutableListOf()
+                                currentTag = null
+                            }
+                            inSsid && tag.equals("macfilters", ignoreCase = true) -> {
+                                sawMacFiltersTag = true
+                                macFiltersTagName = tag
+                                currentTag = null
                             }
                             inSsid && tag.equals("macfilter", ignoreCase = true) -> {
                                 inNestedMacFilter = true
+                                sawMacFiltersTag = true
+                                macFilterItemTagName = tag
                                 nestedValue = ""
                                 nestedHostname = ""
+                                currentTag = null
                             }
                             inSsid -> {
                                 currentTag = tag
@@ -498,6 +517,8 @@ object HiLinkXmlParser {
                         when {
                             inSsid && tag.equals("macfilter", ignoreCase = true) -> {
                                 inNestedMacFilter = false
+                                currentTag = null
+                                textBuffer.clear()
                                 if (nestedValue.isNotBlank()) {
                                     nestedEntries.add(
                                         MacFilterEntry(
@@ -507,16 +528,38 @@ object HiLinkXmlParser {
                                     )
                                 }
                             }
+                            inSsid && tag.equals("macfilters", ignoreCase = true) -> {
+                                currentTag = null
+                                textBuffer.clear()
+                            }
                             inSsid && tag.equals("Ssid", ignoreCase = true) -> {
                                 inSsid = false
-                                ssids.add(buildSsidFilter(ssidFields, nestedEntries))
+                                currentTag = null
+                                textBuffer.clear()
+                                ssids.add(
+                                    buildSsidFilter(
+                                        fields = ssidFields,
+                                        nestedEntries = nestedEntries,
+                                        sawMacFiltersTag = sawMacFiltersTag,
+                                        macFiltersTagName = macFiltersTagName,
+                                        macFilterItemTagName = macFilterItemTagName,
+                                        macValueTagName = macValueTagName,
+                                        macHostTagName = macHostTagName
+                                    )
+                                )
                             }
                             inSsid && inNestedMacFilter && tag == currentTag -> {
                                 val v = textBuffer.toString().trim()
                                 when {
                                     tag.equals("value", ignoreCase = true) ||
-                                        tag.equals("mac", ignoreCase = true) -> nestedValue = v
-                                    tag.equals("hostname", ignoreCase = true) -> nestedHostname = v
+                                        tag.equals("mac", ignoreCase = true) -> {
+                                        macValueTagName = tag
+                                        nestedValue = v
+                                    }
+                                    tag.equals("hostname", ignoreCase = true) -> {
+                                        macHostTagName = tag
+                                        nestedHostname = v
+                                    }
                                 }
                                 currentTag = null
                                 textBuffer.clear()
@@ -538,7 +581,11 @@ object HiLinkXmlParser {
         // Some single-SSID firmwares return fields directly under <response> without <Ssid>
         if (ssids.isEmpty()) {
             val flat = parseFlatMap(xml)
-            if (flat.containsKey("WifiMacFilterStatus") || flat.keys.any { it.startsWith("WifiMacFilterMac") }) {
+            if (flat.keys.any {
+                    it.equals("WifiMacFilterStatus", ignoreCase = true) ||
+                        it.startsWith("WifiMacFilterMac", ignoreCase = true)
+                }
+            ) {
                 ssids.add(buildSsidFilter(flat, emptyList()))
             }
         }
@@ -552,10 +599,18 @@ object HiLinkXmlParser {
 
     private fun buildSsidFilter(
         fields: Map<String, String>,
-        nestedEntries: List<MacFilterEntry>
+        nestedEntries: List<MacFilterEntry>,
+        sawMacFiltersTag: Boolean = false,
+        macFiltersTagName: String = "macfilters",
+        macFilterItemTagName: String = "macfilter",
+        macValueTagName: String = "value",
+        macHostTagName: String = "hostname"
     ): SsidMacFilter {
-        val index = fields["Index"] ?: "0"
-        val status = fields["WifiMacFilterStatus"]?.toIntOrNull() ?: 0
+        val indexKey = fields.keys.firstOrNull { it.equals("Index", ignoreCase = true) } ?: "Index"
+        val statusKey = fields.keys.firstOrNull { it.equals("WifiMacFilterStatus", ignoreCase = true) }
+            ?: "WifiMacFilterStatus"
+        val index = fields[indexKey] ?: "0"
+        val status = fields[statusKey]?.toIntOrNull() ?: 0
 
         val legacyEntries = mutableListOf<MacFilterEntry>()
         val macRegex = Regex("^WifiMacFilterMac(\\d+)$", RegexOption.IGNORE_CASE)
@@ -582,15 +637,25 @@ object HiLinkXmlParser {
             }
         }
 
-        val format = if (nestedEntries.isNotEmpty()) MacSlotFormat.INDEXED_LIST_EX else MacSlotFormat.INDEXED_LEGACY
+        val format = if (sawMacFiltersTag || nestedEntries.isNotEmpty()) {
+            MacSlotFormat.INDEXED_LIST_EX
+        } else {
+            MacSlotFormat.INDEXED_LEGACY
+        }
         val combinedEntries = (nestedEntries + legacyEntries)
             .distinctBy { it.macAddress.uppercase(Locale.US) }
 
-        val extras = fields.filterKeys { key ->
-            !key.equals("Index", ignoreCase = true) &&
-                !key.equals("WifiMacFilterStatus", ignoreCase = true) &&
-                !key.matches(Regex("^WifiMacFilterMac\\d+$", RegexOption.IGNORE_CASE)) &&
-                !key.matches(Regex("^wifihostname\\d+$", RegexOption.IGNORE_CASE))
+        val extras = linkedMapOf<String, String>()
+        fields.forEach { (key, value) ->
+            val skip = key.equals("Index", ignoreCase = true) ||
+                key.equals("WifiMacFilterStatus", ignoreCase = true) ||
+                key.equals("macfilters", ignoreCase = true) ||
+                key.equals("macfilter", ignoreCase = true) ||
+                key.matches(Regex("^WifiMacFilterMac\\d+$", RegexOption.IGNORE_CASE)) ||
+                key.matches(Regex("^wifihostname\\d+$", RegexOption.IGNORE_CASE))
+            if (!skip) {
+                extras[key] = value
+            }
         }
 
         return SsidMacFilter(
@@ -598,7 +663,13 @@ object HiLinkXmlParser {
             status = status,
             entries = combinedEntries,
             extraFields = extras,
-            macSlotFormat = format
+            macSlotFormat = format,
+            indexTagName = indexKey,
+            statusTagName = statusKey,
+            macFiltersTagName = macFiltersTagName,
+            macFilterItemTagName = macFilterItemTagName,
+            macValueTagName = macValueTagName,
+            macHostTagName = macHostTagName
         )
     }
 
@@ -606,7 +677,7 @@ object HiLinkXmlParser {
      * Builds XML payload to block or unblock a MAC address while:
      * 1) Preserving ALL previously blocked entries on every SSID.
      * 2) Keeping WifiMacFilterStatus=2 (blacklist mode).
-     * 3) Applying the update to BOTH 2.4GHz and 5GHz SSIDs whenever present.
+     * 3) Applying the update across ALL returned SSIDs using the exact XML format read.
      */
     fun buildUpdatedMacFilterXml(
         currentState: MacFilterState,
@@ -621,13 +692,16 @@ object HiLinkXmlParser {
         val baseSsids = if (currentState.ssidFilters.isNotEmpty()) {
             currentState.ssidFilters
         } else {
-            // Sensible default covering primary 2.4GHz and 5GHz SSIDs if router returned empty list
             listOf(
-                SsidMacFilter(index = "0", status = MacFilterState.BLACKLIST_STATUS, entries = emptyList())
+                SsidMacFilter(
+                    index = "0",
+                    status = MacFilterState.BLACKLIST_STATUS,
+                    entries = emptyList(),
+                    macSlotFormat = if (useExNestedFormat) MacSlotFormat.INDEXED_LIST_EX else MacSlotFormat.INDEXED_LEGACY
+                )
             )
         }
 
-        // Preserve union of existing blacklisted MACs across primary SSIDs so no device is lost
         val updatedSsids = baseSsids.map { ssid ->
             val currentEntries = ssid.entries.toMutableList()
             if (block) {
@@ -659,20 +733,22 @@ object HiLinkXmlParser {
         sb.append("<request><Ssids>")
         for (ssid in updatedSsids) {
             sb.append("<Ssid>")
-            sb.append("<Index>${escapeXml(ssid.index)}</Index>")
-            sb.append("<WifiMacFilterStatus>${ssid.status}</WifiMacFilterStatus>")
-            if (ssid.extraFields.keys.any { it.equals("macfilterimmediatework", ignoreCase = true) }) {
-                sb.append("<macfilterimmediatework>1</macfilterimmediatework>")
+            sb.append("<${ssid.indexTagName}>${escapeXml(ssid.index)}</${ssid.indexTagName}>")
+            sb.append("<${ssid.statusTagName}>${ssid.status}</${ssid.statusTagName}>")
+            ssid.extraFields.forEach { (key, value) ->
+                sb.append("<$key>${escapeXml(value)}</$key>")
             }
-            if (useExNestedFormat || ssid.macSlotFormat == MacSlotFormat.INDEXED_LIST_EX) {
-                sb.append("<macfilters>")
+            val writeNested = ssid.macSlotFormat == MacSlotFormat.INDEXED_LIST_EX ||
+                (currentState.ssidFilters.isEmpty() && useExNestedFormat)
+            if (writeNested) {
+                sb.append("<${ssid.macFiltersTagName}>")
                 ssid.entries.forEach { entry ->
-                    sb.append("<macfilter>")
-                    sb.append("<value>${escapeXml(entry.macAddress)}</value>")
-                    sb.append("<hostname>${escapeXml(entry.hostName)}</hostname>")
-                    sb.append("</macfilter>")
+                    sb.append("<${ssid.macFilterItemTagName}>")
+                    sb.append("<${ssid.macValueTagName}>${escapeXml(entry.macAddress)}</${ssid.macValueTagName}>")
+                    sb.append("<${ssid.macHostTagName}>${escapeXml(entry.hostName)}</${ssid.macHostTagName}>")
+                    sb.append("</${ssid.macFilterItemTagName}>")
                 }
-                sb.append("</macfilters>")
+                sb.append("</${ssid.macFiltersTagName}>")
             } else {
                 ssid.entries.forEachIndexed { idx, entry ->
                     sb.append("<WifiMacFilterMac$idx>${escapeXml(entry.macAddress)}</WifiMacFilterMac$idx>")
