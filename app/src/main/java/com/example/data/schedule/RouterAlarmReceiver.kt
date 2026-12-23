@@ -3,6 +3,7 @@ package com.example.data.schedule
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.example.data.network.AdvancedRouterApi
 import com.example.data.network.HiLinkClient
 import com.example.data.network.LocalNetworkHelper
 import com.example.data.notify.RouterNotifier
@@ -59,6 +60,16 @@ class RouterAlarmReceiver : BroadcastReceiver() {
                                 )
                             }
                         }
+                        ACTION_WIFI_ON, ACTION_WIFI_OFF -> {
+                            val enable = action == ACTION_WIFI_ON
+                            AdvancedRouterApi(client).setWifiEnabled(enable)
+                            RouterNotifier.notify(
+                                appContext, 5003,
+                                "جدولة الواي فاي",
+                                if (enable) "تم تشغيل الواي فاي في الوقت المجدول."
+                                else "تم إيقاف الواي فاي في الوقت المجدول."
+                            )
+                        }
                         RouterScheduler.ACTION_DEVICE_CHECK -> {
                             val snapshot = client.fetchDashboardSnapshot()
                             FeatureAlertChecker.check(appContext, settingsStorage, snapshot)
@@ -73,5 +84,9 @@ class RouterAlarmReceiver : BroadcastReceiver() {
                 pendingResult.finish()
             }
         }
+    }
+    companion object {
+        const val ACTION_WIFI_ON = "com.example.action.WIFI_ON"
+        const val ACTION_WIFI_OFF = "com.example.action.WIFI_OFF"
     }
 }

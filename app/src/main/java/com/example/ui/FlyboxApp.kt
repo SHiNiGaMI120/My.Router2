@@ -16,10 +16,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -54,6 +56,7 @@ import com.example.R
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.DataPlanSettingsDialog
 import com.example.ui.components.FlyboxFeedbackBanner
+import com.example.ui.screens.AdvancedSettingsScreen
 import com.example.ui.screens.BlockedDevicesScreen
 import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.DashboardScreen
@@ -102,6 +105,13 @@ private val Destinations = listOf(
         selectedIcon = Icons.Rounded.AccountCircle,
         unselectedIcon = Icons.Outlined.AccountCircle,
         testTag = "nav_orange"
+    ),
+    NavDestination(
+        tab = AppTab.ADVANCED,
+        labelRes = R.string.nav_advanced,
+        selectedIcon = Icons.Rounded.Settings,
+        unselectedIcon = Icons.Outlined.Settings,
+        testTag = "nav_advanced"
     )
 )
 
@@ -203,6 +213,13 @@ fun FlyboxApp(
                                         onUnblockClick = { device ->
                                             viewModel.requestConfirmAction(PendingConfirmAction.UnblockBlockedDevice(device))
                                         }
+                                    )
+                                    AppTab.ADVANCED -> AdvancedSettingsScreen(
+                                        client = viewModel.hiLinkClient,
+                                        devices = uiState.snapshot.connectedDevices,
+                                        blockedDevices = uiState.snapshot.blockedDevices,
+                                        traffic = uiState.snapshot.traffic,
+                                        status = uiState.snapshot.status
                                     )
                                     AppTab.ORANGE -> OrangeAccountScreen(
                                         uiState = uiState,
@@ -343,7 +360,7 @@ private fun NavIconWithBadge(
     val count = when (dest.tab) {
         AppTab.DEVICES -> connectedCount
         AppTab.BLOCKED -> blockedCount
-        AppTab.DASHBOARD, AppTab.ORANGE -> 0
+        AppTab.DASHBOARD, AppTab.ORANGE, AppTab.ADVANCED -> 0
     }
     if (count > 0) {
         BadgedBox(

@@ -6,6 +6,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.example.ui.FlyboxApp
+import com.example.ui.screens.AppLockGate
 import com.example.ui.theme.FlyboxRouterTheme
 
 class MainActivity : ComponentActivity() {
@@ -17,7 +18,9 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             FlyboxRouterTheme {
-                FlyboxApp()
+                AppLockGate {
+                    FlyboxApp()
+                }
             }
         }
     }

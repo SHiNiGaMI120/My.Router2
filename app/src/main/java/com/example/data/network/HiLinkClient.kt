@@ -1674,6 +1674,98 @@ class HiLinkClient(
             .replace(Regex("</response>", RegexOption.IGNORE_CASE), "</request>")
     }
 
+    /**
+     * Generic authenticated GET for advanced settings pages.
+     * Throws RouterException with the router error code when refused;
+     * session errors trigger one silent re-login via executeWithAutoRelogin.
+     */
+    suspend fun advancedGet(path: String): String = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val (code, body) = getRequest(creds.host, path)
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null) throw mapHiLinkError(errCode)
+                if (code !in 200..299 || body.isBlank()) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "رفض الراوتر قراءة $path (HTTP $code)."
+                    )
+                }
+                body
+            }
+        }
+    }
+
+    /**
+     * Generic authenticated POST with a fresh SesTokInfo token.
+     * When requireOk is true the router must answer OK, otherwise the
+     * exact HTTP/error code is surfaced to the user (never fake success).
+     */
+    suspend fun advancedPost(path: String, xmlBody: String, requireOk: Boolean = true): String =
+        withContext(Dispatchers.IO) {
+            operationMutex.withLock {
+                executeWithAutoRelogin { creds ->
+                    val freshToken = fetchFreshSesTokToken(creds.host)
+                    val (code, body) = postXmlRequest(
+                        host = creds.host,
+                        path = path,
+                        xmlBody = xmlBody,
+                        token = freshToken
+                    )
+                    val errCode = HiLinkXmlParser.parseErrorCode(body)
+                    if (errCode != null) throw mapHiLinkError(errCode)
+                    if (code !in 200..299) {
+                        throw RouterException(
+                            type = RouterErrorType.API_ERROR,
+                            message = "رفض الراوتر تنفيذ $path (HTTP $code)."
+                        )
+                    }
+                    if (requireOk && !HiLinkXmlParser.isOkResponse(body)) {
+                        throw RouterException(
+                            type = RouterErrorType.API_ERROR,
+                            message = "الراوتر ما أكدش تنفيذ $path، فاعتبرناه ما اتنفذش."
+                        )
+                    }
+                    body
+                }
+            }
+        }
+
+    /**
+     * Read-only endpoint discovery: GET each candidate path and report
+     * HTTP status, router error code, size and tag names only.
+     * Never includes values, passwords or tokens, so it is safe to copy.
+     */
+    suspend fun advancedProbe(paths: List<String>): String = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                buildString {
+                    appendLine("تقرير فحص مسارات الراوتر (قراءة فقط، من غير قيم أو باسورد أو توكن)")
+                    for (path in paths) {
+                        try {
+                            val (code, body) = getRequest(creds.host, path)
+                            val errCode = HiLinkXmlParser.parseErrorCode(body)
+                            val tags = extractSafeTagNames(body)
+                            appendLine(
+                                "$path -> HTTP $code" +
+                                    (errCode?.let { "، كود $it" } ?: "، OK") +
+                                    "، ${body.toByteArray(Charsets.UTF_8).size} بايت، وسوم: $tags"
+                            )
+                        } catch (e: RouterException) {
+                            if (e.type == RouterErrorType.SESSION_EXPIRED ||
+                                e.type == RouterErrorType.UNAUTHORIZED ||
+                                e.type == RouterErrorType.TOKEN_ERROR
+                            ) throw e
+                            appendLine("$path -> فشل: ${e.message}")
+                        } catch (e: Exception) {
+                            appendLine("$path -> فشل: ${e.javaClass.simpleName}")
+                        }
+                    }
+                }.trim()
+            }
+        }
+    }
+
     companion object {
         private const val MAC_FILTER_SINGLE_ENDPOINT = "/api/wlan/mac-filter"
         private const val MAC_FILTER_EX_ENDPOINT = "/api/wlan/multi-macfilter-settings-ex"
