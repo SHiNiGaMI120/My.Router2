@@ -67,7 +67,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
         if (current?.canGoBack() == true) current.goBack() else onBack()
     }
 
-    LaunchedEffect(loading, currentUrl) {
+    LaunchedEffect(loading) {
         if (loading) {
             kotlinx.coroutines.delay(LOAD_TIMEOUT_MS)
             if (loading) {
@@ -146,11 +146,10 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
             factory = { context ->
                 WebView(context).apply {
                     webView = this
-                    setBackgroundColor(android.graphics.Color.WHITE)
                     setBackgroundColor(Color.WHITE)
                     settings.javaScriptEnabled = true
                     settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.setSupportMultipleWindows(false)
+                    settings.setSupportMultipleWindows(true)
                     settings.domStorageEnabled = true
                     settings.loadsImagesAutomatically = true
                     settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -162,7 +161,20 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                     settings.allowContentAccess = false
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = WebChromeClient()
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onCreateWindow(
+                            view: WebView?,
+                            isDialog: Boolean,
+                            isUserGesture: Boolean,
+                            resultMsg: android.os.Message?
+                        ): Boolean {
+                            val transport = resultMsg?.obj as? WebView.WebViewTransport
+                                ?: return false
+                            transport.webView = this@apply
+                            resultMsg.sendToTarget()
+                            return true
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(
                             view: WebView?,
@@ -177,17 +189,31 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             loading = false
+                            autoRetried = false
+                            CookieManager.getInstance().flush()
                             if (!url.isNullOrBlank()) currentUrl = url
                             pageTitle = view?.title ?: ""
                             // Read visible page text and extract remaining/usage if shown.
                             // No password is stored; this only reads what Orange displays.
                             view?.postDelayed({
+                                if (!view.isAttachedToWindow) return@postDelayed
                                 view.evaluateJavascript(
                                     "(function(){return document.body?document.body.innerText:'';})()"
                                 ) { raw ->
-                                    val text = raw?.trim('"')
-                                        ?.replace("\\n", "\n")
-                                        ?.replace("\\u003C", "<") ?: ""
+                                    // evaluateJavascript returns a JSON-encoded string;
+                                    // decode it properly so Arabic/escapes survive.
+                                    val text = try {
+                                        if (raw.isNullOrBlank() || raw == "null") ""
+                                        else org.json.JSONArray("[" + raw + "]").optString(0, "")
+                                    } catch (e: Exception) {
+                                        ""
+                                    }
+                                    if (text.isBlank()) {
+                                        // Page "finished" but rendered nothing (white hang):
+                                        // surface the retry/alternate-login UI instead of
+                                        // leaving a blank screen forever.
+                                        timedOut = true
+                                    }
                                     val patterns = listOf(
                                         Regex("(?i)([^\\n]{0,40}(متبقي|المتبقي|remaining|left)[^\\n]{0,60})"),
                                         Regex("(?i)([^\\n]{0,40}(استهلاك|المستهلك|used|usage)[^\\n]{0,60})"),
@@ -203,7 +229,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                                         ).format(java.util.Date())
                                     }
                                 }
-                            }, 1500)
+                            }, 3500)
                         }
 
                         override fun onReceivedError(
@@ -219,6 +245,19 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                                     loading = false
                                     loadFailed = true
                                 }
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: android.webkit.WebResourceResponse?
+                        ) {
+                            if (request?.isForMainFrame == true &&
+                                (errorResponse?.statusCode ?: 0) >= 400
+                            ) {
+                                loading = false
+                                loadFailed = true
                             }
                         }
 
@@ -296,6 +335,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
 
     DisposableEffect(Unit) {
         onDispose {
+            CookieManager.getInstance().flush()
             webView?.stopLoading()
             webView?.destroy()
             webView = null
