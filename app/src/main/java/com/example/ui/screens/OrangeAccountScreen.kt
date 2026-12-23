@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 
-private const val ORANGE_ACCOUNT_URL = "https://www.orange.eg/myinternet"
+private const val ORANGE_ACCOUNT_URL = "https://notify.orange.eg/internet"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -94,10 +94,14 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
             factory = { context ->
                 WebView(context).apply {
                     webView = this
+                    setBackgroundColor(android.graphics.Color.WHITE)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.loadsImagesAutomatically = true
                     settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        settings.forceDark = android.webkit.WebSettings.FORCE_DARK_OFF
+                    }
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     CookieManager.getInstance().setAcceptCookie(true)
