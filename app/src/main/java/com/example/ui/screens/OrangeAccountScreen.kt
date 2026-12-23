@@ -28,6 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 
 private const val ORANGE_ACCOUNT_URL = "https://www.orange.eg/myinternet"
+private const val ORANGE_ALT_LOGIN_URL = "https://www.orange.eg/en/my-account/login"
+private const val LOAD_TIMEOUT_MS = 20_000L
 private const val MOBILE_BROWSER_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -52,11 +55,27 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
     var autoRetried by remember { mutableStateOf(false) }
+    var currentUrl by remember { mutableStateOf(ORANGE_ACCOUNT_URL) }
+    var pageTitle by remember { mutableStateOf("") }
+    var timedOut by remember { mutableStateOf(false) }
+    var extractedInfo by remember { mutableStateOf<String?>(null) }
+    var extractedAt by remember { mutableStateOf("") }
     val context = LocalContext.current
 
     BackHandler {
         val current = webView
         if (current?.canGoBack() == true) current.goBack() else onBack()
+    }
+
+    LaunchedEffect(loading, currentUrl) {
+        if (loading) {
+            kotlinx.coroutines.delay(LOAD_TIMEOUT_MS)
+            if (loading) {
+                timedOut = true
+                loading = false
+                webView?.stopLoading()
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -81,6 +100,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                     IconButton(onClick = {
                         autoRetried = false
                         loadFailed = false
+                        timedOut = false
                         loading = true
                         webView?.reload()
                     }) {
@@ -95,6 +115,28 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                )
+                if (extractedInfo != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(text = "باقة My Orange", style = MaterialTheme.typography.titleSmall)
+                            Text(text = extractedInfo ?: "", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = "آخر قراءة: " + extractedAt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "الرابط الحالي: " + currentUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
                 )
             }
         }
@@ -129,10 +171,39 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                         ) {
                             loading = true
                             loadFailed = false
+                            timedOut = false
+                            if (!url.isNullOrBlank()) currentUrl = url
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             loading = false
+                            if (!url.isNullOrBlank()) currentUrl = url
+                            pageTitle = view?.title ?: ""
+                            // Read visible page text and extract remaining/usage if shown.
+                            // No password is stored; this only reads what Orange displays.
+                            view?.postDelayed({
+                                view.evaluateJavascript(
+                                    "(function(){return document.body?document.body.innerText:'';})()"
+                                ) { raw ->
+                                    val text = raw?.trim('"')
+                                        ?.replace("\\n", "\n")
+                                        ?.replace("\\u003C", "<") ?: ""
+                                    val patterns = listOf(
+                                        Regex("(?i)([^\\n]{0,40}(متبقي|المتبقي|remaining|left)[^\\n]{0,60})"),
+                                        Regex("(?i)([^\\n]{0,40}(استهلاك|المستهلك|used|usage)[^\\n]{0,60})"),
+                                        Regex("(?i)(\\d+(?:[.,]\\d+)?\\s*(GB|جيجا|MB|ميجا)[^\\n]{0,40})")
+                                    )
+                                    val hits = patterns.flatMap { it.findAll(text).map { m -> m.value.trim() } }
+                                        .filter { it.length in 3..120 }
+                                        .distinct().take(4)
+                                    if (hits.isNotEmpty()) {
+                                        extractedInfo = hits.joinToString("\n")
+                                        extractedAt = java.text.SimpleDateFormat(
+                                            "HH:mm", java.util.Locale.US
+                                        ).format(java.util.Date())
+                                    }
+                                }
+                            }, 1500)
                         }
 
                         override fun onReceivedError(
@@ -181,15 +252,32 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                 )
             }
         }
-        if (loadFailed) {
+        if (loadFailed || timedOut) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth().padding(12.dp)
             ) {
                 Text(
-                    text = stringResource(R.string.orange_web_error),
+                    text = if (timedOut) "الصفحة علّقت أكثر من 20 ثانية" else stringResource(R.string.orange_web_error),
                     color = MaterialTheme.colorScheme.error
                 )
+                Text(text = "الرابط: " + currentUrl, style = MaterialTheme.typography.bodySmall)
+                if (pageTitle.isNotBlank()) {
+                    Text(text = "عنوان الصفحة: " + pageTitle, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(modifier = Modifier.padding(top = 8.dp)) {
+                    Button(onClick = {
+                        timedOut = false; loadFailed = false; autoRetried = false; loading = true
+                        webView?.loadUrl(ORANGE_ACCOUNT_URL)
+                    }) { Text(text = "إعادة المحاولة") }
+                    Button(
+                        onClick = {
+                            timedOut = false; loadFailed = false; autoRetried = false; loading = true
+                            webView?.loadUrl(ORANGE_ALT_LOGIN_URL)
+                        },
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) { Text(text = "دخول بديل") }
+                }
                 Button(
                     onClick = {
                         runCatching {
