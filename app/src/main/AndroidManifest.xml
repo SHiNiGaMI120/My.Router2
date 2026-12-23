@@ -27,6 +27,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
         <receiver
             android:name=".data.schedule.RouterAlarmReceiver"
@@ -38,7 +41,20 @@
                 <action android:name="com.example.action.SCHEDULED_BLOCK_START" />
                 <action android:name="com.example.action.SCHEDULED_BLOCK_END" />
                 <action android:name="com.example.action.DEVICE_CHECK" />
+                <action android:name="com.example.action.WIFI_ON" />
+                <action android:name="com.example.action.WIFI_OFF" />
             </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".widget.RouterWidgetProvider"
+            android:exported="false"
+            android:label="راوتري Flybox">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/router_widget_info" />
         </receiver>
     </application>
 
