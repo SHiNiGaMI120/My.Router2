@@ -1,344 +1,390 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
+import android.Manifest
 import android.content.Intent
-import android.graphics.Color
+import android.graphics.Bitmap
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import com.example.R
+import com.example.data.model.FeatureSettings
+import com.example.ui.viewmodel.RouterUiState
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-private const val ORANGE_ACCOUNT_URL = "https://www.orange.eg/myinternet"
-private const val ORANGE_ALT_LOGIN_URL = "https://www.orange.eg/en/my-account/login"
-private const val LOAD_TIMEOUT_MS = 20_000L
-private const val MOBILE_BROWSER_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun OrangeAccountScreen(onBack: () -> Unit) {
-    var webView by remember { mutableStateOf<WebView?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var loadFailed by remember { mutableStateOf(false) }
-    var autoRetried by remember { mutableStateOf(false) }
-    var currentUrl by remember { mutableStateOf(ORANGE_ACCOUNT_URL) }
-    var pageTitle by remember { mutableStateOf("") }
-    var timedOut by remember { mutableStateOf(false) }
-    var extractedInfo by remember { mutableStateOf<String?>(null) }
-    var extractedAt by remember { mutableStateOf("") }
+fun OrangeAccountScreen(
+    uiState: RouterUiState,
+    onSaveFeatureSettings: (FeatureSettings) -> Unit,
+    onFetchSms: () -> Unit,
+    onFetchGuestWifi: () -> Unit,
+    onSetGuestWifiEnabled: (Boolean) -> Unit,
+    onBack: () -> Unit
+) {
     val context = LocalContext.current
-
-    BackHandler {
-        val current = webView
-        if (current?.canGoBack() == true) current.goBack() else onBack()
+    val saved = uiState.featureSettings
+    var draft by remember { mutableStateOf(saved) }
+    var usageGbText by remember {
+        mutableStateOf(saved.usageAlertThresholdGb.toString())
     }
 
-    LaunchedEffect(loading) {
-        if (loading) {
-            kotlinx.coroutines.delay(LOAD_TIMEOUT_MS)
-            if (loading) {
-                timedOut = true
-                loading = false
-                webView?.stopLoading()
-            }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.orange_web_back)
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.orange_web_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.weight(1f)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "المزايا والباقة",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            OutlinedButton(onClick = onBack) { Text("رجوع") }
+        }
+
+        // 2) Signal strength
+        FeatureCard(title = "قوة إشارة الشبكة") {
+            val status = uiState.snapshot.status
+            if (status.signalBars > 0 || status.rsrp != null) {
+                Text("الإشارة: ${status.signalBars} من ${status.maxSignalBars} شرط")
+                status.rsrp?.let { Text("RSRP: $it") }
+                status.sinr?.let { Text("SINR: $it") }
+                status.rsrq?.let { Text("RSRQ: $it") }
+                status.band?.let { Text("النطاق: $it") }
+                Text("الشبكة: ${status.networkTypeLabel} • ${status.operatorName}")
+            } else {
+                Text("غير متاح من الراوتر حاليًا.")
+            }
+        }
+
+        // 10) Package card (manual + official page in browser)
+        FeatureCard(title = "باقة My Orange") {
+            Text(
+                "أورانج بترفض فتح صفحتها جوه التطبيق ومفيش API رسمي، " +
+                    "فالمتبقي بيتكتب يدويًا هنا أو يتشاف من الصفحة الرسمية في المتصفح."
+            )
+            OutlinedTextField(
+                value = draft.packageRemainingGb,
+                onValueChange = { draft = draft.copy(packageRemainingGb = it) },
+                label = { Text("المتبقي بالجيجا (إدخال يدوي)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = draft.packageRenewalDate,
+                onValueChange = { draft = draft.copy(packageRenewalDate = it) },
+                label = { Text("تاريخ التجديد") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (saved.packageUpdatedAtMs > 0L) {
+                val label = remember(saved.packageUpdatedAtMs) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+                        .format(Date(saved.packageUpdatedAtMs))
+                }
+                Text("آخر تحديث يدوي: $label")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    onSaveFeatureSettings(
+                        draft.copy(packageUpdatedAtMs = System.currentTimeMillis())
                     )
-                    IconButton(onClick = {
-                        autoRetried = false
-                        loadFailed = false
-                        timedOut = false
-                        loading = true
-                        webView?.reload()
-                    }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = stringResource(R.string.orange_web_refresh)
+                }) { Text("حفظ الباقة") }
+                OutlinedButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://www.orange.eg/myinternet")
+                            )
                         )
                     }
+                }) { Text("فتح صفحة أورانج") }
+            }
+        }
+
+        // 1) New device alert + 6) usage alert
+        FeatureCard(title = "التنبيهات") {
+            SwitchRow(
+                label = "تنبيه لما جهاز جديد يدخل الشبكة",
+                checked = draft.newDeviceAlertEnabled,
+                onCheckedChange = {
+                    draft = draft.copy(newDeviceAlertEnabled = it)
+                    if (it) requestNotificationPermissionIfNeeded()
                 }
-                Text(
-                    text = stringResource(R.string.orange_web_notice),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                )
-                if (extractedInfo != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            SwitchRow(
+                label = "تنبيه لما استهلاك الجلسة يعدي حد",
+                checked = draft.usageAlertEnabled,
+                onCheckedChange = {
+                    draft = draft.copy(usageAlertEnabled = it)
+                    if (it) requestNotificationPermissionIfNeeded()
+                }
+            )
+            OutlinedTextField(
+                value = usageGbText,
+                onValueChange = { usageGbText = it },
+                label = { Text("حد استهلاك الجلسة بالجيجا") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text("الفحص بيحصل مع تحديث التطبيق وكل 15 دقيقة في الخلفية طول ما الموبايل على واي فاي الراوتر.")
+        }
+
+        // 4) Scheduled reboot
+        FeatureCard(title = "إعادة تشغيل مجدولة") {
+            SwitchRow(
+                label = "إعادة تشغيل الراوتر يوميًا",
+                checked = draft.scheduledRebootEnabled,
+                onCheckedChange = { draft = draft.copy(scheduledRebootEnabled = it) }
+            )
+            OutlinedTextField(
+                value = draft.scheduledRebootTime,
+                onValueChange = { draft = draft.copy(scheduledRebootTime = it) },
+                label = { Text("الوقت (ساعة:دقيقة)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 5) Scheduled block
+        FeatureCard(title = "حظر مجدول") {
+            SwitchRow(
+                label = "حظر جهاز في أوقات محددة",
+                checked = draft.scheduledBlockEnabled,
+                onCheckedChange = { draft = draft.copy(scheduledBlockEnabled = it) }
+            )
+            val devices = uiState.snapshot.connectedDevices
+            if (devices.isEmpty()) {
+                Text("مفيش أجهزة متصلة ظاهرة دلوقتي لاختيار جهاز.")
+            } else {
+                devices.forEach { device ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(text = "باقة My Orange", style = MaterialTheme.typography.titleSmall)
-                            Text(text = extractedInfo ?: "", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = "آخر قراءة: " + extractedAt,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Text(device.displayName, modifier = Modifier.weight(1f))
+                        if (draft.scheduledBlockMac.equals(device.macAddress, ignoreCase = true)) {
+                            Text("مختار", fontWeight = FontWeight.Bold)
+                        } else {
+                            OutlinedButton(onClick = {
+                                draft = draft.copy(
+                                    scheduledBlockMac = device.macAddress,
+                                    scheduledBlockHostName = device.displayName
+                                )
+                            }) { Text("اختيار") }
                         }
                     }
                 }
-                Text(
-                    text = "الرابط الحالي: " + currentUrl,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft.scheduledBlockStart,
+                    onValueChange = { draft = draft.copy(scheduledBlockStart = it) },
+                    label = { Text("بداية الحظر") },
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = draft.scheduledBlockEnd,
+                    onValueChange = { draft = draft.copy(scheduledBlockEnd = it) },
+                    label = { Text("فك الحظر") },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            factory = { context ->
-                WebView(context).apply {
-                    webView = this
-                    setBackgroundColor(Color.WHITE)
-                    settings.javaScriptEnabled = true
-                    settings.javaScriptCanOpenWindowsAutomatically = true
-                    settings.setSupportMultipleWindows(true)
-                    settings.domStorageEnabled = true
-                    settings.loadsImagesAutomatically = true
-                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                    settings.userAgentString = MOBILE_BROWSER_USER_AGENT
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                        settings.forceDark = android.webkit.WebSettings.FORCE_DARK_OFF
-                    }
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    webChromeClient = object : WebChromeClient() {
-                        override fun onCreateWindow(
-                            view: WebView?,
-                            isDialog: Boolean,
-                            isUserGesture: Boolean,
-                            resultMsg: android.os.Message?
-                        ): Boolean {
-                            val transport = resultMsg?.obj as? WebView.WebViewTransport
-                                ?: return false
-                            transport.webView = this@apply
-                            resultMsg.sendToTarget()
-                            return true
-                        }
-                    }
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(
-                            view: WebView?,
-                            url: String?,
-                            favicon: android.graphics.Bitmap?
-                        ) {
-                            loading = true
-                            loadFailed = false
-                            timedOut = false
-                            if (!url.isNullOrBlank()) currentUrl = url
-                        }
-
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            loading = false
-                            autoRetried = false
-                            CookieManager.getInstance().flush()
-                            if (!url.isNullOrBlank()) currentUrl = url
-                            pageTitle = view?.title ?: ""
-                            // Read visible page text and extract remaining/usage if shown.
-                            // No password is stored; this only reads what Orange displays.
-                            view?.postDelayed({
-                                if (!view.isAttachedToWindow) return@postDelayed
-                                view.evaluateJavascript(
-                                    "(function(){return document.body?document.body.innerText:'';})()"
-                                ) { raw ->
-                                    // evaluateJavascript returns a JSON-encoded string;
-                                    // decode it properly so Arabic/escapes survive.
-                                    val text = try {
-                                        if (raw.isNullOrBlank() || raw == "null") ""
-                                        else org.json.JSONArray("[" + raw + "]").optString(0, "")
-                                    } catch (e: Exception) {
-                                        ""
-                                    }
-                                    if (text.isBlank()) {
-                                        // Page "finished" but rendered nothing (white hang):
-                                        // surface the retry/alternate-login UI instead of
-                                        // leaving a blank screen forever.
-                                        timedOut = true
-                                    }
-                                    val patterns = listOf(
-                                        Regex("(?i)([^\\n]{0,40}(متبقي|المتبقي|remaining|left)[^\\n]{0,60})"),
-                                        Regex("(?i)([^\\n]{0,40}(استهلاك|المستهلك|used|usage)[^\\n]{0,60})"),
-                                        Regex("(?i)(\\d+(?:[.,]\\d+)?\\s*(GB|جيجا|MB|ميجا)[^\\n]{0,40})")
-                                    )
-                                    val hits = patterns.flatMap { it.findAll(text).map { m -> m.value.trim() } }
-                                        .filter { it.length in 3..120 }
-                                        .distinct().take(4)
-                                    if (hits.isNotEmpty()) {
-                                        extractedInfo = hits.joinToString("\n")
-                                        extractedAt = java.text.SimpleDateFormat(
-                                            "HH:mm", java.util.Locale.US
-                                        ).format(java.util.Date())
-                                    }
-                                }
-                            }, 3500)
-                        }
-
-                        override fun onReceivedError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            error: android.webkit.WebResourceError?
-                        ) {
-                            if (request?.isForMainFrame == true) {
-                                if (!autoRetried) {
-                                    autoRetried = true
-                                    view?.postDelayed({ view.reload() }, 800)
-                                } else {
-                                    loading = false
-                                    loadFailed = true
-                                }
-                            }
-                        }
-
-                        override fun onReceivedHttpError(
-                            view: WebView?,
-                            request: WebResourceRequest?,
-                            errorResponse: android.webkit.WebResourceResponse?
-                        ) {
-                            if (request?.isForMainFrame == true &&
-                                (errorResponse?.statusCode ?: 0) >= 400
-                            ) {
-                                loading = false
-                                loadFailed = true
-                            }
-                        }
-
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView?,
-                            request: WebResourceRequest?
-                        ): Boolean {
-                            val uri = request?.url ?: return true
-                            // Follow every http/https redirect inside this same WebView
-                            // (Orange redirects across its own subdomains during login).
-                            // false = let this same WebView load it.
-                            return !(uri.scheme == "https" || uri.scheme == "http")
-                        }
-                    }
-                    loadUrl(ORANGE_ACCOUNT_URL)
-                }
+        Button(
+            onClick = {
+                val gb = usageGbText.trim().replace(',', '.').toDoubleOrNull()
+                onSaveFeatureSettings(
+                    draft.copy(
+                        usageAlertThresholdGb = gb?.takeIf { it > 0.0 }
+                            ?: draft.usageAlertThresholdGb
+                    )
+                )
             },
-            update = { view -> webView = view }
-        )
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("حفظ التنبيهات والجدولة") }
 
-        if (loading) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier.fillMaxWidth().padding(8.dp)
-            ) {
-                CircularProgressIndicator()
-                Text(
-                    text = stringResource(R.string.orange_web_loading),
-                    modifier = Modifier.padding(start = 10.dp)
-                )
+        // 3) SMS inbox
+        FeatureCard(title = "رسائل شريحة الراوتر") {
+            OutlinedButton(onClick = onFetchSms, enabled = !uiState.isLoadingSms) {
+                Text(if (uiState.isLoadingSms) "جارٍ القراءة..." else "قراءة الرسائل")
+            }
+            uiState.smsMessage?.let { Text(it) }
+            uiState.smsInbox.forEach { sms ->
+                Column {
+                    Text(
+                        text = sms.phone.ifBlank { "مرسل غير معروف" },
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (sms.date.isNotBlank()) Text(sms.date)
+                    Text(sms.content)
+                }
+                Spacer(modifier = Modifier.height(4.dp))
             }
         }
-        if (loadFailed || timedOut) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth().padding(12.dp)
-            ) {
-                Text(
-                    text = if (timedOut) "الصفحة علّقت أكثر من 20 ثانية" else stringResource(R.string.orange_web_error),
-                    color = MaterialTheme.colorScheme.error
-                )
-                Text(text = "الرابط: " + currentUrl, style = MaterialTheme.typography.bodySmall)
-                if (pageTitle.isNotBlank()) {
-                    Text(text = "عنوان الصفحة: " + pageTitle, style = MaterialTheme.typography.bodySmall)
-                }
-                Row(modifier = Modifier.padding(top = 8.dp)) {
-                    Button(onClick = {
-                        timedOut = false; loadFailed = false; autoRetried = false; loading = true
-                        webView?.loadUrl(ORANGE_ACCOUNT_URL)
-                    }) { Text(text = "إعادة المحاولة") }
-                    Button(
-                        onClick = {
-                            timedOut = false; loadFailed = false; autoRetried = false; loading = true
-                            webView?.loadUrl(ORANGE_ALT_LOGIN_URL)
-                        },
-                        modifier = Modifier.padding(start = 8.dp)
-                    ) { Text(text = "دخول بديل") }
-                }
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(ORANGE_ACCOUNT_URL))
-                            )
-                        }
-                    },
-                    modifier = Modifier.padding(top = 8.dp)
-                ) {
-                    Text(text = stringResource(R.string.orange_web_open_browser))
+
+        // 8) Guest Wi-Fi
+        FeatureCard(title = "شبكة الضيوف") {
+            val guest = uiState.guestWifi
+            when {
+                guest == null -> Text("اضغط فحص عشان نشوف الراوتر بيطلع شبكة ضيوف ولا لأ.")
+                !guest.supported -> Text(guest.message)
+                else -> {
+                    Text("الشبكة: ${guest.ssidName}")
+                    SwitchRow(
+                        label = "تشغيل شبكة الضيوف",
+                        checked = guest.enabled,
+                        onCheckedChange = onSetGuestWifiEnabled
+                    )
                 }
             }
+            OutlinedButton(
+                onClick = onFetchGuestWifi,
+                enabled = !uiState.isLoadingGuestWifi
+            ) {
+                Text(if (uiState.isLoadingGuestWifi) "جارٍ الفحص..." else "فحص شبكة الضيوف")
+            }
         }
-    }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            CookieManager.getInstance().flush()
-            webView?.stopLoading()
-            webView?.destroy()
-            webView = null
+        // 7) Wi-Fi QR share
+        FeatureCard(title = "مشاركة الواي فاي بـQR") {
+            OutlinedTextField(
+                value = draft.wifiSsid,
+                onValueChange = { draft = draft.copy(wifiSsid = it) },
+                label = { Text("اسم الشبكة") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = draft.wifiPassword,
+                onValueChange = { draft = draft.copy(wifiPassword = it) },
+                label = { Text("كلمة سر الواي فاي") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedButton(onClick = { onSaveFeatureSettings(draft) }) {
+                Text("حفظ بيانات الواي فاي محليًا")
+            }
+            val qrBitmap = remember(draft.wifiSsid, draft.wifiPassword) {
+                if (draft.wifiSsid.isBlank()) null
+                else runCatching { wifiQrBitmap(draft.wifiSsid, draft.wifiPassword) }.getOrNull()
+            }
+            if (qrBitmap != null) {
+                Image(
+                    bitmap = qrBitmap.asImageBitmap(),
+                    contentDescription = "رمز QR للاتصال بالواي فاي",
+                    modifier = Modifier
+                        .size(220.dp)
+                        .align(Alignment.CenterHorizontally)
+                )
+                Text("امسح الرمز بكاميرا الموبايل للاتصال بالشبكة.")
+            } else {
+                Text("اكتب اسم الشبكة وكلمة السر عشان يظهر رمز QR.")
+            }
+        }
+
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun FeatureCard(title: String, content: @Composable () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            content()
         }
     }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+private fun wifiQrBitmap(ssid: String, password: String): Bitmap {
+    fun escape(value: String): String = value
+        .replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace(":", "\\:")
+        .replace("\"", "\\\"")
+    val payload = if (password.isEmpty()) {
+        "WIFI:T:nopass;S:${escape(ssid)};;"
+    } else {
+        "WIFI:T:WPA;S:${escape(ssid)};P:${escape(password)};;"
+    }
+    val size = 640
+    val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, size, size)
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
+    for (x in 0 until size) {
+        for (y in 0 until size) {
+            bitmap.setPixel(
+                x, y,
+                if (matrix.get(x, y)) android.graphics.Color.BLACK
+                else android.graphics.Color.WHITE
+            )
+        }
+    }
+    return bitmap
 }
