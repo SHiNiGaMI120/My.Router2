@@ -139,4 +139,10 @@
     <string name="orange_web_refresh">تحديث صفحة أورنچ</string>
     <string name="orange_web_back">العودة للرئيسية</string>
     <string name="orange_web_open_browser">فتح في المتصفح</string>
+    <string name="shortcut_block_short">حظر سريع</string>
+    <string name="shortcut_block_long">حظر جهاز بسرعة</string>
+    <string name="shortcut_reboot_short">إعادة تشغيل</string>
+    <string name="shortcut_reboot_long">إعادة تشغيل الراوتر</string>
+    <string name="shortcut_guest_short">شبكة الضيوف</string>
+    <string name="shortcut_guest_long">التحكم في شبكة الضيوف</string>
 </resources>
