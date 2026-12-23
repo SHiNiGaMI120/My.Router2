@@ -16,9 +16,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -56,6 +58,7 @@ import com.example.ui.screens.BlockedDevicesScreen
 import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.OrangeAccountScreen
 import com.example.ui.theme.DangerCoral
 import com.example.ui.theme.OrangeBright
 import com.example.ui.theme.OrangePrimary
@@ -92,6 +95,13 @@ private val Destinations = listOf(
         selectedIcon = Icons.Rounded.Block,
         unselectedIcon = Icons.Outlined.Block,
         testTag = "nav_blocked"
+    ),
+    NavDestination(
+        tab = AppTab.ORANGE,
+        labelRes = R.string.nav_orange,
+        selectedIcon = Icons.Rounded.AccountCircle,
+        unselectedIcon = Icons.Outlined.AccountCircle,
+        testTag = "nav_orange"
     )
 )
 
@@ -172,6 +182,7 @@ fun FlyboxApp(
                                         },
                                         onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) },
                                         onOpenBlocked = { viewModel.selectTab(AppTab.BLOCKED) },
+                                        onOpenOrange = { viewModel.selectTab(AppTab.ORANGE) },
                                         onCopyMacStructureClick = viewModel::fetchMacFilterStructure
                                     )
                                     AppTab.DEVICES -> ConnectedDevicesScreen(
@@ -192,6 +203,9 @@ fun FlyboxApp(
                                         onUnblockClick = { device ->
                                             viewModel.requestConfirmAction(PendingConfirmAction.UnblockBlockedDevice(device))
                                         }
+                                    )
+                                    AppTab.ORANGE -> OrangeAccountScreen(
+                                        onBack = { viewModel.selectTab(AppTab.DASHBOARD) }
                                     )
                                 }
                             }
@@ -323,7 +337,7 @@ private fun NavIconWithBadge(
     val count = when (dest.tab) {
         AppTab.DEVICES -> connectedCount
         AppTab.BLOCKED -> blockedCount
-        AppTab.DASHBOARD -> 0
+        AppTab.DASHBOARD, AppTab.ORANGE -> 0
     }
     if (count > 0) {
         BadgedBox(

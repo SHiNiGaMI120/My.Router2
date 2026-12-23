@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Block
@@ -96,6 +97,7 @@ fun DashboardScreen(
     onRebootClick: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenBlocked: () -> Unit,
+    onOpenOrange: () -> Unit = {},
     onCopyMacStructureClick: ((String) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -186,6 +188,54 @@ fun DashboardScreen(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            }
+        }
+
+        // Orange Home Wireless account access (official Orange website)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, OrangePrimary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenOrange)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = OrangePrimary.copy(alpha = 0.14f),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.DataUsage,
+                                contentDescription = null,
+                                tint = OrangePrimary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.orange_home_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.orange_home_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowForward,
+                        contentDescription = null,
+                        tint = OrangePrimary
+                    )
                 }
             }
         }

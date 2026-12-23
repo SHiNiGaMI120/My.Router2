@@ -128,4 +128,13 @@
     <string name="msg_plan_cleared">تم مسح إعدادات الباقة.</string>
     <string name="label_device_traffic">الاستهلاك</string>
     <string name="device_traffic_unavailable">غير متاح من الراوتر</string>
+    <string name="nav_orange">My Orange</string>
+    <string name="orange_home_title">باقة My Orange • Home 5G</string>
+    <string name="orange_home_subtitle">متابعة الاستهلاك والباقة من خدمة أورنچ الرسمية</string>
+    <string name="orange_web_title">حساب Orange Home Wireless</string>
+    <string name="orange_web_notice">سجّل الدخول داخل صفحة أورنچ الرسمية. بيانات الدخول لا تُحفظ في راوتري Flybox ولا تُرسل إلى أي خادم تابع لنا.</string>
+    <string name="orange_web_loading">جارٍ فتح خدمة أورنچ…</string>
+    <string name="orange_web_error">تعذّر تحميل صفحة أورنچ. تأكد من اتصال الإنترنت وحاول التحديث.</string>
+    <string name="orange_web_refresh">تحديث صفحة أورنچ</string>
+    <string name="orange_web_back">العودة للرئيسية</string>
 </resources>

@@ -27,7 +27,8 @@ import kotlinx.coroutines.launch
 enum class AppTab {
     DASHBOARD,
     DEVICES,
-    BLOCKED
+    BLOCKED,
+    ORANGE
 }
 
 enum class BandFilter {
