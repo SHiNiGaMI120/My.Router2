@@ -208,6 +208,7 @@ fun FlyboxApp(
                                         uiState = uiState,
                                         onSaveFeatureSettings = viewModel::saveFeatureSettings,
                                         onFetchSms = viewModel::fetchSmsInbox,
+                                        onRefreshDevices = viewModel::refreshNow,
                                         onFetchGuestWifi = viewModel::fetchGuestWifi,
                                         onSetGuestWifiEnabled = viewModel::setGuestWifiEnabled,
                                         onBack = { viewModel.selectTab(AppTab.DASHBOARD) }
