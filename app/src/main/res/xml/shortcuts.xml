@@ -3,8 +3,8 @@
     <shortcut
         android:shortcutId="quick_block"
         android:enabled="true"
-        android:shortcutShortLabel="حظر سريع"
-        android:shortcutLongLabel="حظر جهاز بسرعة">
+        android:shortcutShortLabel="@string/shortcut_block_short"
+        android:shortcutLongLabel="@string/shortcut_block_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
@@ -16,8 +16,8 @@
     <shortcut
         android:shortcutId="quick_reboot"
         android:enabled="true"
-        android:shortcutShortLabel="إعادة تشغيل"
-        android:shortcutLongLabel="إعادة تشغيل الراوتر">
+        android:shortcutShortLabel="@string/shortcut_reboot_short"
+        android:shortcutLongLabel="@string/shortcut_reboot_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
@@ -29,8 +29,8 @@
     <shortcut
         android:shortcutId="quick_guest"
         android:enabled="true"
-        android:shortcutShortLabel="شبكة الضيوف"
-        android:shortcutLongLabel="التحكم في شبكة الضيوف">
+        android:shortcutShortLabel="@string/shortcut_guest_short"
+        android:shortcutLongLabel="@string/shortcut_guest_long">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
