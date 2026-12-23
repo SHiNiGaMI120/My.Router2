@@ -50,6 +50,7 @@ fun OrangeAccountScreen(
     uiState: RouterUiState,
     onSaveFeatureSettings: (FeatureSettings) -> Unit,
     onFetchSms: () -> Unit,
+    onRefreshDevices: () -> Unit,
     onFetchGuestWifi: () -> Unit,
     onSetGuestWifiEnabled: (Boolean) -> Unit,
     onBack: () -> Unit
@@ -192,31 +193,82 @@ fun OrangeAccountScreen(
             )
         }
 
-        // 5) Scheduled block
-        FeatureCard(title = "حظر مجدول") {
+        // 5) Scheduled block (app-side schedule, not router parental control)
+        FeatureCard(title = "حظر مجدول من التطبيق") {
+            Text(
+                "دي جدولة من التطبيق نفسه مش تحكم أبوي من الراوتر: التطبيق بيحظر الجهاز " +
+                    "في وقت البداية ويفك الحظر في وقت الفك، ولازم الموبايل يبقى على واي فاي الراوتر وقتها."
+            )
             SwitchRow(
                 label = "حظر جهاز في أوقات محددة",
                 checked = draft.scheduledBlockEnabled,
                 onCheckedChange = { draft = draft.copy(scheduledBlockEnabled = it) }
             )
-            val devices = uiState.snapshot.connectedDevices
-            if (devices.isEmpty()) {
-                Text("مفيش أجهزة متصلة ظاهرة دلوقتي لاختيار جهاز.")
+            // Every device the router reports: connected now + already blocked
+            // (known to the router) + the saved selection if it is offline now.
+            val deviceOptions = run {
+                val byMac = linkedMapOf<String, String>()
+                uiState.snapshot.connectedDevices.forEach { device ->
+                    if (device.macAddress.isNotBlank()) {
+                        byMac[device.macAddress.uppercase()] = device.displayName
+                    }
+                }
+                uiState.snapshot.blockedDevices.forEach { device ->
+                    if (device.macAddress.isNotBlank()) {
+                        byMac.putIfAbsent(
+                            device.macAddress.uppercase(),
+                            device.hostName.ifBlank { device.macAddress }
+                        )
+                    }
+                }
+                if (draft.scheduledBlockMac.isNotBlank()) {
+                    byMac.putIfAbsent(
+                        draft.scheduledBlockMac.uppercase(),
+                        draft.scheduledBlockHostName.ifBlank { draft.scheduledBlockMac }
+                    )
+                }
+                byMac.entries.map { it.key to it.value }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("الأجهزة المتاحة: ${deviceOptions.size}")
+                OutlinedButton(
+                    onClick = onRefreshDevices,
+                    enabled = !uiState.isRefreshing
+                ) {
+                    Text(if (uiState.isRefreshing) "جارٍ التحديث..." else "تحديث الأجهزة")
+                }
+            }
+            if (deviceOptions.isEmpty()) {
+                Text("مفيش أجهزة ظاهرة دلوقتي. اضغط تحديث الأجهزة وانت على واي فاي الراوتر.")
             } else {
-                devices.forEach { device ->
+                deviceOptions.forEach { (mac, name) ->
+                    val selected = draft.scheduledBlockMac.equals(mac, ignoreCase = true)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(device.displayName, modifier = Modifier.weight(1f))
-                        if (draft.scheduledBlockMac.equals(device.macAddress, ignoreCase = true)) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(name)
+                            Text(mac, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (selected) {
                             Text("مختار", fontWeight = FontWeight.Bold)
+                            OutlinedButton(onClick = {
+                                draft = draft.copy(
+                                    scheduledBlockMac = "",
+                                    scheduledBlockHostName = ""
+                                )
+                            }) { Text("إلغاء") }
                         } else {
                             OutlinedButton(onClick = {
                                 draft = draft.copy(
-                                    scheduledBlockMac = device.macAddress,
-                                    scheduledBlockHostName = device.displayName
+                                    scheduledBlockMac = mac,
+                                    scheduledBlockHostName = name
                                 )
                             }) { Text("اختيار") }
                         }
