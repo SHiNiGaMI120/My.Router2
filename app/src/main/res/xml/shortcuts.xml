@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_block"
+        android:enabled="true"
+        android:shortcutShortLabel="حظر سريع"
+        android:shortcutLongLabel="حظر جهاز بسرعة">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.flybox.rtrmgq"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="open_tab" android:value="blocked" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_reboot"
+        android:enabled="true"
+        android:shortcutShortLabel="إعادة تشغيل"
+        android:shortcutLongLabel="إعادة تشغيل الراوتر">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.flybox.rtrmgq"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="open_tab" android:value="advanced" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="quick_guest"
+        android:enabled="true"
+        android:shortcutShortLabel="شبكة الضيوف"
+        android:shortcutLongLabel="التحكم في شبكة الضيوف">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.flybox.rtrmgq"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="open_tab" android:value="orange" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>
