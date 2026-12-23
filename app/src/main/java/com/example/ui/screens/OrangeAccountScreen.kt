@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,7 +40,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 
-private const val ORANGE_ACCOUNT_URL = "https://notify.orange.eg/internet"
+private const val ORANGE_ACCOUNT_URL = "https://www.orange.eg/myinternet"
+private const val MOBILE_BROWSER_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -45,6 +51,8 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
+    var autoRetried by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     BackHandler {
         val current = webView
@@ -71,6 +79,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = {
+                        autoRetried = false
                         loadFailed = false
                         loading = true
                         webView?.reload()
@@ -102,7 +111,8 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                     settings.setSupportMultipleWindows(false)
                     settings.domStorageEnabled = true
                     settings.loadsImagesAutomatically = true
-                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    settings.userAgentString = MOBILE_BROWSER_USER_AGENT
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                         settings.forceDark = android.webkit.WebSettings.FORCE_DARK_OFF
                     }
@@ -131,8 +141,13 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                             error: android.webkit.WebResourceError?
                         ) {
                             if (request?.isForMainFrame == true) {
-                                loading = false
-                                loadFailed = true
+                                if (!autoRetried) {
+                                    autoRetried = true
+                                    view?.postDelayed({ view.reload() }, 800)
+                                } else {
+                                    loading = false
+                                    loadFailed = true
+                                }
                             }
                         }
 
@@ -141,10 +156,10 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                             request: WebResourceRequest?
                         ): Boolean {
                             val uri = request?.url ?: return true
-                            val host = uri.host.orEmpty().lowercase()
-                            // Keep account pages inside the app only for HTTPS Orange Egypt domains.
-                            return !(uri.scheme == "https" &&
-                                (host == "orange.eg" || host.endsWith(".orange.eg")))
+                            // Follow every http/https redirect inside this same WebView
+                            // (Orange redirects across its own subdomains during login).
+                            // false = let this same WebView load it.
+                            return !(uri.scheme == "https" || uri.scheme == "http")
                         }
                     }
                     loadUrl(ORANGE_ACCOUNT_URL)
@@ -167,11 +182,27 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
             }
         }
         if (loadFailed) {
-            Text(
-                text = stringResource(R.string.orange_web_error),
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(12.dp)
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth().padding(12.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.orange_web_error),
+                    color = MaterialTheme.colorScheme.error
+                )
+                Button(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(ORANGE_ACCOUNT_URL))
+                            )
+                        }
+                    },
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    Text(text = stringResource(R.string.orange_web_open_browser))
+                }
+            }
         }
     }
 
