@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.graphics.Color
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -95,7 +96,10 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                 WebView(context).apply {
                     webView = this
                     setBackgroundColor(android.graphics.Color.WHITE)
+                    setBackgroundColor(Color.WHITE)
                     settings.javaScriptEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
                     settings.domStorageEnabled = true
                     settings.loadsImagesAutomatically = true
                     settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -105,7 +109,7 @@ fun OrangeAccountScreen(onBack: () -> Unit) {
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     webChromeClient = WebChromeClient()
                     webViewClient = object : WebViewClient() {
                         override fun onPageStarted(
