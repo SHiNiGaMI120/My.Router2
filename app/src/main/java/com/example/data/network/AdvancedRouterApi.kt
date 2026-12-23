@@ -148,6 +148,36 @@ class AdvancedRouterApi(private val client: HiLinkClient) {
         return null
     }
 
+    data class ParentalRule(
+        val index: Int,
+        val deviceName: String,
+        val mac: String,
+        val start: String,
+        val end: String,
+        val days: String,
+        val enabled: Boolean
+    )
+
+    /** Structured parental rules for the UI (auto-loaded, no manual input). */
+    suspend fun fetchParentalRules(): List<ParentalRule> {
+        val (path, xml) = tryGet(parentalPaths, "التحكم الأسري")
+        val rules = findRuleBlocks(xml) ?: throw RouterException(
+            type = RouterErrorType.API_ERROR,
+            message = "التحكم الأسري: الراوتر رد من $path بس من غير قواعد مفهومة. شغّل الفحص التشخيصي من آخر الشاشة (قسم صيانة) وابعت التقرير."
+        )
+        return rules.second.mapIndexed { i, block ->
+            ParentalRule(
+                index = i,
+                deviceName = firstTag(block, listOf("HostName", "DeviceName", "Name", "hostname")) ?: "جهاز ${i + 1}",
+                mac = firstTag(block, listOf("MacAddress", "MACAddress", "Mac", "macaddress", "mac")) ?: "",
+                start = firstTag(block, listOf("StartTime", "BeginTime", "starttime")) ?: "",
+                end = firstTag(block, listOf("EndTime", "endtime")) ?: "",
+                days = firstTag(block, listOf("Repeat", "Days", "Week", "repeat")) ?: "",
+                enabled = firstTag(block, listOf("Enable", "Status", "enable", "status")) == "1"
+            )
+        }
+    }
+
     suspend fun fetchParental(): String {
         val (path, xml) = tryGet(parentalPaths, "التحكم الأسري")
         val rules = findRuleBlocks(xml)
