@@ -1512,10 +1512,15 @@ class HiLinkClient(
                     token = freshToken
                 )
                 val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null && isAuthOrSessionError(errCode)) {
+                    // 100003/12500x: let executeWithAutoRelogin re-login once
+                    // and retry with a fresh SesTokInfo token.
+                    throw mapHiLinkError(errCode)
+                }
                 if (errCode != null || code !in 200..299) {
                     throw RouterException(
                         type = RouterErrorType.API_ERROR,
-                        message = "الراوتر مش بيطلع رسائل SMS من الشريحة (HTTP $code" +
+                        message = "تعذّر قراءة رسائل SMS من الشريحة (HTTP $code" +
                             (errCode?.let { "، كود $it" } ?: "") + ").",
                         errorCode = errCode
                     )
@@ -1555,6 +1560,9 @@ class HiLinkClient(
             executeWithAutoRelogin { creds ->
                 val (code, body) = getRequest(creds.host, "/api/wlan/multi-basic-settings")
                 val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null && isAuthOrSessionError(errCode)) {
+                    throw mapHiLinkError(errCode)
+                }
                 if (errCode != null || code !in 200..299 || body.isBlank()) {
                     GuestWifiState(
                         supported = false,
