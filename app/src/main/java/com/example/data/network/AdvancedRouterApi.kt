@@ -69,7 +69,8 @@ class AdvancedRouterApi(private val client: HiLinkClient) {
                     .any { k.lowercase().contains(it) }
                 "$k: ${if (secret) "••••" else v}"
             }
-        return if (pairs.isEmpty()) "الراوتر رد من غير قيم قابلة للعرض." else pairs.joinToString("\n")
+        val pairList = pairs.toList()
+        return if (pairList.isEmpty()) "الراوتر رد من غير قيم قابلة للعرض." else pairList.joinToString("\n")
     }
 
     // ---------- transport with candidates ----------
