@@ -2,6 +2,8 @@ package com.example.data.network
 
 import com.example.data.model.DashboardSnapshot
 import com.example.data.model.DiagnosticsInfo
+import com.example.data.model.GuestWifiState
+import com.example.data.model.RouterSms
 import com.example.data.model.MacFilterState
 import com.example.data.model.NetworkStatus
 import com.example.data.model.RouterCredentials
@@ -1492,6 +1494,176 @@ class HiLinkClient(
                 "endpoint: $MAC_FILTER_EX_ENDPOINT (HTTP $code, ${body.toByteArray(Charsets.UTF_8).size} بايت)\n$structure"
             }
         }
+    }
+
+
+    /** Read-only SMS inbox of the router SIM (standard HiLink endpoint). */
+    suspend fun fetchSmsInbox(): List<RouterSms> = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val freshToken = fetchFreshSesTokToken(creds.host)
+                val payload = "<request><PageIndex>1</PageIndex><ReadCount>20</ReadCount>" +
+                    "<BoxType>1</BoxType><SortType>0</SortType><Ascending>0</Ascending>" +
+                    "<UnreadPreferred>0</UnreadPreferred></request>"
+                val (code, body) = postXmlRequest(
+                    host = creds.host,
+                    path = "/api/sms/sms-list",
+                    xmlBody = payload,
+                    token = freshToken
+                )
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null || code !in 200..299) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "الراوتر مش بيطلع رسائل SMS من الشريحة (HTTP $code" +
+                            (errCode?.let { "، كود $it" } ?: "") + ").",
+                        errorCode = errCode
+                    )
+                }
+                parseSmsList(body)
+            }
+        }
+    }
+
+    private fun parseSmsList(body: String): List<RouterSms> {
+        fun tag(block: String, name: String): String =
+            Regex("<$name>(.*?)</$name>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .find(block)?.groupValues?.get(1)?.trim()
+                ?.replace("&lt;", "<")?.replace("&gt;", ">")
+                ?.replace("&quot;", "\"")?.replace("&amp;", "&")
+                ?: ""
+        return Regex("<Message>(.*?)</Message>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(body)
+            .map { match ->
+                val block = match.groupValues[1]
+                RouterSms(
+                    phone = tag(block, "Phone"),
+                    content = tag(block, "Content"),
+                    date = tag(block, "Date")
+                )
+            }
+            .filter { it.content.isNotBlank() || it.phone.isNotBlank() }
+            .toList()
+    }
+
+    /**
+     * Guest Wi-Fi: read /api/wlan/multi-basic-settings and look for an SSID whose
+     * name marks it as guest. If none exists, report unsupported honestly.
+     */
+    suspend fun fetchGuestWifiState(): GuestWifiState = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val (code, body) = getRequest(creds.host, "/api/wlan/multi-basic-settings")
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null || code !in 200..299 || body.isBlank()) {
+                    GuestWifiState(
+                        supported = false,
+                        message = "الراوتر مش بيطلع إعدادات شبكة الضيوف (HTTP $code" +
+                            (errCode?.let { "، كود $it" } ?: "") + ")."
+                    )
+                } else {
+                    val guest = findGuestSsid(body)
+                    if (guest == null) {
+                        GuestWifiState(
+                            supported = false,
+                            message = "مفيش شبكة ضيوف ظاهرة في إعدادات الراوتر، فالتحكم فيها غير متاح من التطبيق."
+                        )
+                    } else {
+                        GuestWifiState(
+                            supported = true,
+                            enabled = guest.second,
+                            ssidName = guest.first
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun setGuestWifiEnabled(enabled: Boolean): GuestWifiState = withContext(Dispatchers.IO) {
+        operationMutex.withLock {
+            executeWithAutoRelogin { creds ->
+                val (code, body) = getRequest(creds.host, "/api/wlan/multi-basic-settings")
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null || code !in 200..299 || body.isBlank()) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "تعذّر قراءة إعدادات الواي فاي من الراوتر (HTTP $code).",
+                        errorCode = errCode
+                    )
+                }
+                val guest = findGuestSsid(body) ?: throw RouterException(
+                    type = RouterErrorType.API_ERROR,
+                    message = "مفيش شبكة ضيوف ظاهرة في إعدادات الراوتر."
+                )
+                val requestXml = buildGuestToggleXml(body, guest.first, enabled)
+                    ?: throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "بنية إعدادات الواي فاي غير مفهومة، فما اتبعتش أي تعديل."
+                    )
+                val freshToken = fetchFreshSesTokToken(creds.host)
+                val (postCode, postBody) = postXmlRequest(
+                    host = creds.host,
+                    path = "/api/wlan/multi-basic-settings",
+                    xmlBody = requestXml,
+                    token = freshToken
+                )
+                val postErr = HiLinkXmlParser.parseErrorCode(postBody)
+                if (postErr != null || postCode !in 200..299 || !HiLinkXmlParser.isOkResponse(postBody)) {
+                    throw RouterException(
+                        type = RouterErrorType.API_ERROR,
+                        message = "رفض الراوتر تعديل شبكة الضيوف (HTTP $postCode" +
+                            (postErr?.let { "، كود $it" } ?: "") + ").",
+                        errorCode = postErr
+                    )
+                }
+                GuestWifiState(supported = true, enabled = enabled, ssidName = guest.first)
+            }
+        }
+    }
+
+    /** Returns guest SSID name to enabled flag, or null when no guest SSID exists. */
+    private fun findGuestSsid(body: String): Pair<String, Boolean>? {
+        val ssidBlocks = Regex("<Ssid>(.*?)</Ssid>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            .findAll(body).map { it.groupValues[1] }.toList()
+        for (block in ssidBlocks) {
+            val name = Regex("<WifiSsid>(.*?)</WifiSsid>", RegexOption.IGNORE_CASE)
+                .find(block)?.groupValues?.get(1)?.trim()
+                ?: Regex("<SsidName>(.*?)</SsidName>", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1)?.trim()
+                ?: continue
+            val lower = name.lowercase()
+            val isGuest = lower.contains("guest") || name.contains("ضيوف") ||
+                Regex("<WifiIsGuest>(1)</WifiIsGuest>", RegexOption.IGNORE_CASE).containsMatchIn(block) ||
+                Regex("<IsGuestSsid>(1)</IsGuestSsid>", RegexOption.IGNORE_CASE).containsMatchIn(block)
+            if (isGuest) {
+                val enable = Regex("<WifiEnable>(.*?)</WifiEnable>", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1)?.trim()
+                return name to (enable == "1")
+            }
+        }
+        return null
+    }
+
+    private fun buildGuestToggleXml(body: String, guestName: String, enabled: Boolean): String? {
+        val ssidRegex = Regex("<Ssid>.*?</Ssid>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        var replaced = false
+        val updated = ssidRegex.replace(body) { match ->
+            val block = match.value
+            if (!replaced && block.contains(guestName) &&
+                Regex("<WifiEnable>.*?</WifiEnable>", RegexOption.IGNORE_CASE).containsMatchIn(block)
+            ) {
+                replaced = true
+                Regex("<WifiEnable>.*?</WifiEnable>", RegexOption.IGNORE_CASE)
+                    .replace(block, "<WifiEnable>${if (enabled) 1 else 0}</WifiEnable>")
+            } else {
+                block
+            }
+        }
+        if (!replaced) return null
+        return updated
+            .replace(Regex("<response>", RegexOption.IGNORE_CASE), "<request>")
+            .replace(Regex("</response>", RegexOption.IGNORE_CASE), "</request>")
     }
 
     companion object {
