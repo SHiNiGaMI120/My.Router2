@@ -137,4 +137,5 @@
     <string name="orange_web_error">تعذّر تحميل صفحة أورنچ. تأكد من اتصال الإنترنت وحاول التحديث.</string>
     <string name="orange_web_refresh">تحديث صفحة أورنچ</string>
     <string name="orange_web_back">العودة للرئيسية</string>
+    <string name="orange_web_open_browser">فتح في المتصفح</string>
 </resources>
