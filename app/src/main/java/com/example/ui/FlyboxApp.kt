@@ -205,6 +205,11 @@ fun FlyboxApp(
                                         }
                                     )
                                     AppTab.ORANGE -> OrangeAccountScreen(
+                                        uiState = uiState,
+                                        onSaveFeatureSettings = viewModel::saveFeatureSettings,
+                                        onFetchSms = viewModel::fetchSmsInbox,
+                                        onFetchGuestWifi = viewModel::fetchGuestWifi,
+                                        onSetGuestWifiEnabled = viewModel::setGuestWifiEnabled,
                                         onBack = { viewModel.selectTab(AppTab.DASHBOARD) }
                                     )
                                 }
