@@ -5,6 +5,7 @@ import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -30,6 +31,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -132,6 +135,7 @@ fun AppLockGate(content: @Composable () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text("التطبيق مقفول", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("اكتب رقم PIN اللي عملته لقفل التطبيق، أو افتح بالبصمة.")
         Spacer(Modifier.height(16.dp))
         OutlinedTextField(
             value = pin,
@@ -169,51 +173,106 @@ fun AppLockGate(content: @Composable () -> Unit) {
     }
 }
 
+// ---------- Shared simple controls: no free typing unless truly necessary ----------
+
 @Composable
-private fun Section(title: String, content: @Composable () -> Unit) {
+private fun Section(title: String, description: String, content: @Composable () -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(16.dp)
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(8.dp))
+            Text(description, style = MaterialTheme.typography.bodyMedium)
             content()
         }
     }
 }
 
+/** Only for truly necessary typing (new password, network name, message text...). */
 @Composable
 private fun Field(
-    value: String, onChange: (String) -> Unit, label: String,
-    password: Boolean = false, numeric: Boolean = false, singleLine: Boolean = true
+    value: String, onChange: (String) -> Unit, label: String, hint: String,
+    password: Boolean = false, numeric: Boolean = false
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        label = { Text(label) },
-        singleLine = singleLine,
-        visualTransformation = if (password) PasswordVisualTransformation()
-        else androidx.compose.ui.text.input.VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(
-            keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text
-        ),
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-    )
+    Column {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onChange,
+            label = { Text(label) },
+            singleLine = true,
+            visualTransformation = if (password) PasswordVisualTransformation()
+            else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(hint, style = MaterialTheme.typography.bodySmall)
+    }
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+private fun SwitchRow(label: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(label, Modifier.weight(1f), fontWeight = FontWeight.Bold)
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+        Text(hint, style = MaterialTheme.typography.bodySmall)
     }
 }
+
+/** Pick from a ready list — tap, choose, done. */
+@Composable
+private fun ChoiceRow(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Text(label, fontWeight = FontWeight.Bold)
+        Box {
+            OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selected.ifBlank { "اختر…" })
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                options.forEach { option ->
+                    DropdownMenuItem(
+                        text = { Text(option) },
+                        onClick = { onSelect(option); open = false }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Time button that opens the phone time picker — no typing HH:mm. */
+@Composable
+private fun TimeButton(label: String, value: String, onPicked: (String) -> Unit) {
+    val context = LocalContext.current
+    Column {
+        Text(label, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = {
+            val parts = value.split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: 9
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            TimePickerDialog(context, { _, hour, minute ->
+                onPicked(String.format(Locale.US, "%02d:%02d", hour, minute))
+            }, h, m, true).show()
+        }) { Text("الساعة $value — دوس للتغيير") }
+    }
+}
+
+private val dayNames = listOf("السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
 
 @Composable
 fun AdvancedSettingsScreen(
@@ -227,7 +286,9 @@ fun AdvancedSettingsScreen(
     val scope = rememberCoroutineScope()
     val api = remember(client) { AdvancedRouterApi(client) }
     var busy by remember { mutableStateOf(false) }
-    var output by remember { mutableStateOf("كل ميزة هنا بتتنفذ على الراوتر فعليًا، ولو مسارها مش متاح على جهازك هتظهر رسالة صريحة بالسبب.") }
+    var output by remember {
+        mutableStateOf("كل زرار هنا بيشتغل على الراوتر على طول. لو ميزة فشلت هيظهر سبب الفشل هنا، ودوس «نسخ النتيجة» وابعتها.")
+    }
 
     fun run(label: String, block: suspend () -> String) {
         if (busy) return
@@ -264,10 +325,32 @@ fun AdvancedSettingsScreen(
         }
     }
 
+    // ---- Parental state (auto-loaded from router) ----
+    var parentalRules by remember { mutableStateOf<List<AdvancedRouterApi.ParentalRule>?>(null) }
+    var parentalError by remember { mutableStateOf("") }
+    var newRuleDevice by remember { mutableStateOf("") } // display name
+    var newRuleStart by remember { mutableStateOf("09:00") }
+    var newRuleEnd by remember { mutableStateOf("22:00") }
+    var newRuleDays by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
+
+    fun loadParental() {
+        scope.launch {
+            try {
+                parentalRules = api.fetchParentalRules()
+                parentalError = ""
+            } catch (e: Exception) {
+                parentalRules = emptyList()
+                parentalError = "ما قدرناش نقرا قواعد التحكم الأسري من الراوتر: ${e.message}"
+            }
+        }
+    }
+    LaunchedEffect(Unit) { loadParental() }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)
     ) {
-        Text("كل إعدادات الراوتر", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("إعدادات الراوتر", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("كل ميزة زرار أو سويتش بيشتغل على طول، والاختيارات من قوائم جاهزة. مفيش خانات تكتب فيها غير الضروري فعلًا وموضح تحتها.")
         if (busy) Text("جارٍ التنفيذ على الراوتر…", color = MaterialTheme.colorScheme.primary)
         Card(
             Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -279,79 +362,131 @@ fun AdvancedSettingsScreen(
         OutlinedButton(onClick = {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("router", output))
-        }) { Text("نسخ النتيجة/التقرير") }
+        }) { Text("نسخ النتيجة/الخطأ") }
 
-        // ---- 1 Parental ----
-        var parentalIndex by remember { mutableStateOf("") }
-        var parentalMac by remember { mutableStateOf(devices.firstOrNull()?.macAddress ?: "") }
-        var parentalName by remember { mutableStateOf(devices.firstOrNull()?.displayName ?: "") }
-        var parentalStart by remember { mutableStateOf("09:00") }
-        var parentalEnd by remember { mutableStateOf("22:00") }
-        var parentalDays by remember { mutableStateOf("1,2,3,4,5,6,7") }
-        var parentalSites by remember { mutableStateOf("") }
-        var parentalOn by remember { mutableStateOf(true) }
-        Section("التحكم الأسري (من الراوتر)") {
-            Text("الأجهزة المتصلة: " + devices.joinToString("، ") { it.displayName }.ifBlank { "لا يوجد" })
-            Field(parentalMac, { parentalMac = it }, "MAC الجهاز")
-            Field(parentalName, { parentalName = it }, "اسم الجهاز")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { Field(parentalStart, { parentalStart = it }, "من ساعة") }
-                Box(Modifier.weight(1f)) { Field(parentalEnd, { parentalEnd = it }, "إلى ساعة") }
-            }
-            Field(parentalDays, { parentalDays = it }, "الأيام (أرقام مفصولة بفاصلة)")
-            Field(parentalSites, { parentalSites = it }, "مواقع محظورة (اختياري)")
-            Field(parentalIndex, { parentalIndex = it }, "رقم قاعدة للتعديل/الحذف (فاضي = إضافة)", numeric = true)
-            SwitchRow("القاعدة مفعلة", parentalOn) { parentalOn = it }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { run("عرض التحكم الأسري") { api.fetchParental() } }) { Text("عرض القواعد") }
-                Button(onClick = {
-                    run("حفظ قاعدة أسرية") {
-                        api.saveParentalRule(
-                            parentalIndex.toIntOrNull()?.minus(1),
-                            parentalMac.trim(), parentalName.trim(),
-                            parentalStart.trim(), parentalEnd.trim(),
-                            parentalDays.trim(), parentalOn, parentalSites.trim()
-                        )
+        // ============ 1) التحكم الأسري — أول قسم ============
+        Section(
+            "التحكم الأسري",
+            "بيحدد لكل جهاز ساعات مسموح فيها بالإنترنت من الراوتر نفسه. القواعد الحالية بتتقرا من الراوتر تلقائيًا تحت، وشغّل أو وقّف أي قاعدة بالسويتش."
+        ) {
+            when {
+                parentalRules == null -> Text("جارٍ قراءة القواعد من الراوتر…")
+                parentalError.isNotBlank() -> {
+                    Text(parentalError, color = MaterialTheme.colorScheme.error)
+                    OutlinedButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("parental", parentalError))
+                    }) { Text("نسخ الخطأ") }
+                }
+                parentalRules!!.isEmpty() -> Text("مفيش قواعد تحكم أسري على الراوتر دلوقتي. ضيف أول قاعدة من تحت.")
+                else -> parentalRules!!.forEach { rule ->
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(rule.deviceName, fontWeight = FontWeight.Bold)
+                            if (rule.start.isNotBlank() || rule.end.isNotBlank()) {
+                                Text("مسموح بالإنترنت من ${rule.start} إلى ${rule.end}")
+                            }
+                            if (rule.days.isNotBlank()) Text("الأيام: ${rule.days}")
+                            SwitchRow(
+                                "القاعدة شغالة",
+                                "شغّلها عشان الراوتر يطبق الساعات دي على الجهاز، ووقّفها عشان يبقى مفتوح على طول.",
+                                rule.enabled
+                            ) { on ->
+                                run(if (on) "تفعيل قاعدة أسرية" else "إيقاف قاعدة أسرية") {
+                                    val msg = api.toggleParentalRule(rule.index, on)
+                                    parentalRules = api.fetchParentalRules()
+                                    msg
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                run("حذف قاعدة أسرية") {
+                                    val msg = api.deleteParentalRule(rule.index)
+                                    parentalRules = api.fetchParentalRules()
+                                    msg
+                                }
+                            }) { Text("حذف القاعدة دي") }
+                        }
                     }
-                }) { Text("حفظ") }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    run("تفعيل/إيقاف قاعدة") {
-                        val i = (parentalIndex.toIntOrNull() ?: 1) - 1
-                        api.toggleParentalRule(i, parentalOn)
-                    }
-                }) { Text("تفعيل/إيقاف") }
-                OutlinedButton(onClick = {
-                    run("حذف قاعدة أسرية") {
-                        api.deleteParentalRule((parentalIndex.toIntOrNull() ?: 1) - 1)
-                    }
-                }) { Text("حذف القاعدة") }
+            OutlinedButton(onClick = { loadParental() }) { Text("تحديث القواعد من الراوتر") }
+
+            Spacer(Modifier.height(8.dp))
+            Text("إضافة قاعدة جديدة", fontWeight = FontWeight.Bold)
+            Text("اختار الجهاز والأيام والساعات، ودوس إضافة. من غير كتابة أي حاجة.")
+            if (devices.isEmpty()) {
+                Text("مفيش أجهزة متصلة ظاهرة دلوقتي. اتأكد إنك على واي فاي الراوتر وارجع للشاشة دي.")
+            } else {
+                ChoiceRow(
+                    "الجهاز",
+                    devices.map { it.displayName },
+                    newRuleDevice.ifBlank { devices.first().displayName }
+                ) { newRuleDevice = it }
             }
+            Text("الأيام اللي القاعدة تشتغل فيها:", fontWeight = FontWeight.Bold)
+            dayNames.forEachIndexed { i, name ->
+                val dayNumber = i + 1
+                SwitchRow(name, "", dayNumber in newRuleDays) { on ->
+                    newRuleDays = if (on) newRuleDays + dayNumber else newRuleDays - dayNumber
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TimeButton("الإنترنت يفتح", newRuleStart) { newRuleStart = it }
+                TimeButton("الإنترنت يقفل", newRuleEnd) { newRuleEnd = it }
+            }
+            Button(
+                enabled = devices.isNotEmpty() && newRuleDays.isNotEmpty(),
+                onClick = {
+                    val device = devices.firstOrNull { it.displayName == newRuleDevice }
+                        ?: devices.firstOrNull()
+                    if (device == null) {
+                        output = "مفيش جهاز مختار. اتصل بواي فاي الراوتر الأول."
+                    } else {
+                        run("إضافة قاعدة أسرية") {
+                            val msg = api.saveParentalRule(
+                                null,
+                                device.macAddress, device.displayName,
+                                newRuleStart, newRuleEnd,
+                                newRuleDays.sorted().joinToString(","),
+                                true, ""
+                            )
+                            parentalRules = api.fetchParentalRules()
+                            msg
+                        }
+                    }
+                }
+            ) { Text("إضافة القاعدة") }
+            if (newRuleDays.isEmpty()) Text("اختار يوم واحد على الأقل عشان تقدر تضيف.")
         }
 
-        // ---- 2 Statistics + chart + monthly alert ----
-        var monthlyLimitGb by remember {
-            mutableStateOf(prefs(context).getString("monthly_limit_gb", "") ?: "")
+        // ============ 2) الإحصائيات ============
+        var monthlyLimit by remember {
+            mutableStateOf(prefs(context).getString("monthly_limit_gb", "200") ?: "200")
         }
-        Section("الإحصائيات والاستهلاك") {
+        Section(
+            "الاستهلاك والإحصائيات",
+            "استهلاك الراوتر من عدّاداته هو: الجلسة الحالية والشهر والإجمالي. ده مش متبقي الباقة عند أورانج، ده اللي الراوتر عدّه."
+        ) {
             Text(
-                "حالي (جلسة): " + if (traffic.hasSessionStats)
+                "الجلسة الحالية: " + if (traffic.hasSessionStats)
                     fmtBytes(traffic.currentDownloadBytes + traffic.currentUploadBytes) +
                         " — مدة " + fmtDuration(traffic.currentConnectSeconds)
                 else "غير متاح"
             )
             Text(
-                "شهري: " + if (traffic.hasMonthlyStats)
+                "الشهر: " + if (traffic.hasMonthlyStats)
                     fmtBytes(traffic.monthDownloadBytes + traffic.monthUploadBytes) +
                         " — مدة " + fmtDuration(traffic.monthDurationSeconds)
                 else "غير متاح من الراوتر"
             )
             Text(
-                "إجمالي: " + if (traffic.hasCumulativeStats)
+                "الإجمالي: " + if (traffic.hasCumulativeStats)
                     fmtBytes(traffic.totalDownloadBytes + traffic.totalUploadBytes) else "غير متاح"
             )
-            // Daily chart from locally recorded monthly-counter points.
             val points = remember {
                 val p = prefs(context)
                 p.all.entries.filter { it.key.startsWith("usage_") }
@@ -359,7 +494,7 @@ fun AdvancedSettingsScreen(
                     .sortedBy { it.first }.takeLast(14)
             }
             if (points.size >= 2) {
-                Text("رسم الاستهلاك (نقاط مسجلة محليًا من عداد الراوتر الشهري):")
+                Text("رسم الاستهلاك اليومي (من نقاط اتسجلت وانت فاتح التطبيق):")
                 val max = points.maxOf { it.second }.coerceAtLeast(1)
                 Row(
                     Modifier.fillMaxWidth().height(90.dp),
@@ -378,95 +513,157 @@ fun AdvancedSettingsScreen(
                     }
                 }
             } else {
-                Text("الرسم البياني هيظهر بعد تسجيل نقطتين على الأقل في أيام مختلفة.")
+                Text("الرسم البياني هيظهر بعد ما التطبيق يسجل الاستهلاك في يومين مختلفين.")
             }
-            Field(monthlyLimitGb, { monthlyLimitGb = it }, "تنبيه عند استهلاك شهري (GB)", numeric = true)
+            Text("نبهني لما استهلاك الشهر يقرب من:", fontWeight = FontWeight.Bold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { run("الإحصائيات") { api.fetchStatistics() } }) { Text("تحديث من الراوتر") }
-                OutlinedButton(onClick = {
-                    prefs(context).edit().putString("monthly_limit_gb", monthlyLimitGb).apply()
-                    output = "اتحفظ حد التنبيه الشهري محليًا."
-                }) { Text("حفظ الحد") }
-                OutlinedButton(onClick = { run("تصفير الإحصائيات") { api.clearStatistics() } }) {
-                    Text("تصفير")
+                listOf("50", "100", "200", "300", "500").forEach { gb ->
+                    if (monthlyLimit == gb) Button(onClick = {
+                            monthlyLimit = gb
+                            prefs(context).edit().putString("monthly_limit_gb", gb).apply()
+                            output = "تمام، هنبهك لما استهلاك الشهر يقرب من $gb جيجا."
+                        }) { Text("$gb جيجا") } else OutlinedButton(onClick = {
+                            monthlyLimit = gb
+                            prefs(context).edit().putString("monthly_limit_gb", gb).apply()
+                            output = "تمام، هنبهك لما استهلاك الشهر يقرب من $gb جيجا."
+                        }) { Text("$gb جيجا") }
                 }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { run("الإحصائيات") { api.fetchStatistics() } }) {
+                    Text("تحديث الأرقام من الراوتر")
+                }
+                OutlinedButton(onClick = { run("تصفير الإحصائيات") { api.clearStatistics() } }) {
+                    Text("تصفير العدّادات")
+                }
+            }
+            Text("التصفير بيصفّر عدّادات الراوتر بس، مش بيأثر على باقتك عند أورانج.")
         }
 
-        // ---- 3 SMS ----
+        // ============ 3) SMS ============
+        var smsList by remember { mutableStateOf<List<AdvancedRouterApi.SmsItem>?>(null) }
         var smsPhone by remember { mutableStateOf("") }
         var smsText by remember { mutableStateOf("") }
-        var smsIndex by remember { mutableStateOf("") }
-        Section("رسائل شريحة الراوتر SMS") {
+        Section(
+            "رسائل شريحة الراوتر",
+            "الرسائل اللي بتوصل على شريحة الراوتر نفسها. دوس قراءة وهتظهر هنا، وكل رسالة جنبها زرار حذفها."
+        ) {
             Button(onClick = {
                 run("قراءة الرسائل") {
-                    val list = api.fetchSms()
-                    if (list.isEmpty()) "مفيش رسائل في الشريحة."
-                    else list.joinToString("\n\n") {
-                        "[${it.index}] ${it.phone} — ${it.date}\n${it.content}"
-                    }
+                    smsList = api.fetchSms()
+                    if (smsList!!.isEmpty()) "مفيش رسائل في الشريحة."
+                    else "عندك ${smsList!!.size} رسالة، ظاهرة تحت."
                 }
             }) { Text("قراءة الرسائل") }
-            Field(smsPhone, { smsPhone = it }, "رقم للإرسال", numeric = true)
-            Field(smsText, { smsText = it }, "نص الرسالة")
-            Button(onClick = {
-                run("إرسال SMS") { api.sendSms(smsPhone.trim(), smsText.trim()) }
-            }) { Text("إرسال") }
-            Field(smsIndex, { smsIndex = it }, "رقم رسالة للحذف [بين قوسين]", numeric = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    run("حذف SMS") { api.deleteSms(smsIndex.trim()) }
-                }) { Text("حذف الرسالة") }
-                OutlinedButton(onClick = {
-                    run("إعدادات SMS") { api.smsSettingsSummary() }
-                }) { Text("الإعدادات والعدد") }
+            smsList?.forEach { sms ->
+                Card(
+                    Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(sms.phone.ifBlank { "مرسل غير معروف" }, fontWeight = FontWeight.Bold)
+                        if (sms.date.isNotBlank()) Text(sms.date)
+                        Text(sms.content)
+                        OutlinedButton(onClick = {
+                            run("حذف رسالة") {
+                                val msg = api.deleteSms(sms.index)
+                                smsList = api.fetchSms()
+                                msg
+                            }
+                        }) { Text("حذف الرسالة دي") }
+                    }
+                }
             }
+            OutlinedButton(onClick = { run("إعدادات الرسائل") { api.smsSettingsSummary() } }) {
+                Text("عدد الرسائل وإعداداتها")
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("إرسال رسالة من شريحة الراوتر", fontWeight = FontWeight.Bold)
+            Field(smsPhone, { smsPhone = it }, "رقم الموبايل اللي هتبعتله", "اكتب الرقم بس، زي 01xxxxxxxxx.", numeric = true)
+            Field(smsText, { smsText = it }, "نص الرسالة", "اكتب الرسالة اللي عاوز تبعتها.")
+            Button(
+                enabled = smsPhone.isNotBlank() && smsText.isNotBlank(),
+                onClick = { run("إرسال رسالة") { api.sendSms(smsPhone.trim(), smsText.trim()) } }
+            ) { Text("إرسال الرسالة") }
         }
 
-        // ---- 4 Devices ----
-        var deviceMac by remember { mutableStateOf(devices.firstOrNull()?.macAddress ?: "") }
-        var deviceNewName by remember { mutableStateOf("") }
-        Section("الأجهزة") {
-            Text("متصلة الآن (${devices.size}):")
+        // ============ 4) الأجهزة ============
+        var renameDeviceName by remember { mutableStateOf("") }
+        var renameNewName by remember { mutableStateOf("") }
+        Section(
+            "الأجهزة المتصلة",
+            "الأجهزة اللي على الشبكة دلوقتي، والمحظورة. الحظر وفك الحظر من تبويبي الأجهزة والمحظورة."
+        ) {
+            if (devices.isEmpty()) Text("مفيش أجهزة ظاهرة دلوقتي.")
             devices.forEach { d ->
                 Text(
-                    "• ${d.displayName} — ${d.ipAddress} — ${d.band.labelAr}" +
+                    "• ${d.displayName} — ${d.band.labelAr}" +
                         (d.associatedTimeSeconds?.let { " — متصل من ${fmtDuration(it)}" } ?: "")
                 )
             }
             Text("محظورة (${blockedDevices.size}): " +
                 blockedDevices.joinToString("، ") { it.displayName }.ifBlank { "لا يوجد" })
-            Field(deviceMac, { deviceMac = it }, "MAC جهاز")
-            Field(deviceNewName, { deviceNewName = it }, "اسم جديد")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = {
-                    run("إعادة تسمية جهاز") { api.renameDevice(deviceMac.trim(), deviceNewName.trim()) }
-                }) { Text("إعادة تسمية") }
-                OutlinedButton(onClick = {
-                    run("حذف جهاز من القائمة") { api.deleteDevice(deviceMac.trim()) }
-                }) { Text("حذف من القائمة") }
+            if (devices.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                Text("تغيير اسم جهاز", fontWeight = FontWeight.Bold)
+                ChoiceRow(
+                    "الجهاز",
+                    devices.map { it.displayName },
+                    renameDeviceName.ifBlank { devices.first().displayName }
+                ) { renameDeviceName = it }
+                Field(renameNewName, { renameNewName = it }, "الاسم الجديد", "اكتب الاسم اللي عاوز الجهاز يظهر بيه.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = renameNewName.isNotBlank(),
+                        onClick = {
+                            val device = devices.firstOrNull { it.displayName == renameDeviceName }
+                                ?: devices.first()
+                            run("تغيير اسم جهاز") { api.renameDevice(device.macAddress, renameNewName.trim()) }
+                        }
+                    ) { Text("تغيير الاسم") }
+                    OutlinedButton(onClick = {
+                        val device = devices.firstOrNull { it.displayName == renameDeviceName }
+                            ?: devices.first()
+                        run("حذف جهاز من القائمة") { api.deleteDevice(device.macAddress) }
+                    }) { Text("حذف الجهاز من القائمة") }
+                }
+                Text("الحذف من القائمة مش حظر، الجهاز يقدر يتصل تاني. الحظر من تبويب الأجهزة.")
             }
         }
 
-        // ---- 5 Wi-Fi ----
-        var ssidIndex by remember { mutableStateOf("0") }
+        // ============ 5) الواي فاي ============
+        var ssidChoice by remember { mutableStateOf("الشبكة الرئيسية 2.4") }
         var newSsid by remember { mutableStateOf("") }
         var newWifiPass by remember { mutableStateOf("") }
-        var channel by remember { mutableStateOf("") }
-        var bandwidth by remember { mutableStateOf("") }
-        var wifiMode by remember { mutableStateOf("") }
+        var channelChoice by remember { mutableStateOf("تلقائي (الراوتر يختار)") }
+        var bandwidthChoice by remember { mutableStateOf("بدون تغيير") }
+        var wifiModeChoice by remember { mutableStateOf("بدون تغيير") }
         var nightMode by remember { mutableStateOf(false) }
         var pmf by remember { mutableStateOf(false) }
-        Section("الواي فاي") {
-            Button(onClick = { run("عرض الواي فاي") { api.wifiSummary() } }) { Text("عرض الشبكات والإعدادات") }
-            Field(ssidIndex, { ssidIndex = it }, "رقم الشبكة (0 = الرئيسية)", numeric = true)
-            Field(newSsid, { newSsid = it }, "اسم شبكة جديد")
-            Field(newWifiPass, { newWifiPass = it }, "باسورد واي فاي جديد", password = true)
-            Button(onClick = {
-                run("تغيير الواي فاي") {
-                    api.setWifiSsid(ssidIndex.toIntOrNull() ?: 0, newSsid.trim(), newWifiPass)
+        val ssidOptions = listOf("الشبكة الرئيسية 2.4", "الشبكة الرئيسية 5", "شبكة إضافية 1", "شبكة إضافية 2")
+        Section(
+            "الواي فاي",
+            "اسم الشبكة وكلمة سرها، وتشغيل أو إيقاف الواي فاي كله. شبكة الضيوف من تبويب المزايا."
+        ) {
+            Button(onClick = { run("عرض الواي فاي") { api.wifiSummary() } }) {
+                Text("عرض الشبكات الحالية")
+            }
+            ChoiceRow("الشبكة اللي هتعدلها", ssidOptions, ssidChoice) { ssidChoice = it }
+            Field(newSsid, { newSsid = it }, "اسم شبكة جديد (اختياري)", "سيبه فاضي لو مش عاوز تغير الاسم.")
+            Field(newWifiPass, { newWifiPass = it }, "كلمة سر جديدة (اختياري)", "سيبها فاضية لو مش عاوز تغير كلمة السر. بعد التغيير هتحتاج تدخلها على أجهزتك.", password = true)
+            Button(
+                enabled = newSsid.isNotBlank() || newWifiPass.isNotBlank(),
+                onClick = {
+                    run("تغيير الواي فاي") {
+                        api.setWifiSsid(
+                            ssidOptions.indexOf(ssidChoice).coerceAtLeast(0),
+                            newSsid.trim().ifBlank { null },
+                            newWifiPass.ifBlank { null }
+                        )
+                    }
                 }
-            }) { Text("تطبيق الاسم/الباسورد") }
+            ) { Text("تطبيق الاسم/كلمة السر") }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { run("تشغيل الواي فاي") { api.setWifiEnabled(true) } }) {
                     Text("تشغيل الواي فاي")
@@ -474,32 +671,58 @@ fun AdvancedSettingsScreen(
                 OutlinedButton(onClick = { run("إيقاف الواي فاي") { api.setWifiEnabled(false) } }) {
                     Text("إيقاف الواي فاي")
                 }
-                OutlinedButton(onClick = { run("WPS") { api.startWpsPbc() } }) { Text("WPS PBC") }
             }
-            Field(channel, { channel = it }, "القناة (فاضي = بدون تغيير)", numeric = true)
-            Field(bandwidth, { bandwidth = it }, "عرض النطاق MHz (فاضي = بدون تغيير)", numeric = true)
-            Field(wifiMode, { wifiMode = it }, "وضع 802.11 (فاضي = بدون تغيير)")
-            SwitchRow("الإعدادات الليلية", nightMode) { nightMode = it }
-            SwitchRow("PMF (802.11w)", pmf) { pmf = it }
+            Text("إيقاف الواي فاي هيفصل موبايلك عن الراوتر، فمش هتعرف تشغله من التطبيق غير لما ترجع تتصل بيه بكابل أو من صفحة الراوتر.")
+            OutlinedButton(onClick = { run("WPS") { api.startWpsPbc() } }) {
+                Text("توصيل جهاز بـWPS")
+            }
+            Text("دوس الزرار وبعدين دوس زرار WPS على الجهاز اللي عاوز توصله من غير كلمة سر.")
+            Spacer(Modifier.height(4.dp))
+            Text("إعدادات متقدمة (اختياري)", fontWeight = FontWeight.Bold)
+            ChoiceRow(
+                "قناة الواي فاي",
+                listOf("تلقائي (الراوتر يختار)", "1", "6", "11", "36", "44", "149", "بدون تغيير"),
+                channelChoice
+            ) { channelChoice = it }
+            ChoiceRow(
+                "عرض النطاق",
+                listOf("بدون تغيير", "20", "40", "80"),
+                bandwidthChoice
+            ) { bandwidthChoice = it }
+            ChoiceRow(
+                "وضع الواي فاي",
+                listOf("بدون تغيير", "b/g/n", "n", "a/n/ac", "a/n/ac/ax"),
+                wifiModeChoice
+            ) { wifiModeChoice = it }
+            SwitchRow("الإعدادات الليلية", "الراوتر بيقلل قوة الواي فاي بالليل حسب إعداده.", nightMode) { nightMode = it }
+            SwitchRow("حماية PMF", "حماية إضافية لاتصال الأجهزة بالواي فاي. لو جهاز قديم فصل بعد تشغيلها، وقّفها.", pmf) { pmf = it }
             Button(onClick = {
                 run("واي فاي متقدم") {
                     api.setWifiAdvanced(
-                        channel.trim().ifBlank { null },
-                        bandwidth.trim().ifBlank { null },
-                        wifiMode.trim().ifBlank { null },
+                        when (channelChoice) {
+                            "بدون تغيير" -> null
+                            "تلقائي (الراوتر يختار)" -> "0"
+                            else -> channelChoice
+                        },
+                        bandwidthChoice.takeIf { it != "بدون تغيير" },
+                        wifiModeChoice.takeIf { it != "بدون تغيير" },
                         nightMode, pmf
                     )
                 }
-            }) { Text("تطبيق المتقدم") }
-            Text("شبكة الضيوف: من تبويب «المزايا» (متحقق منها هناك).")
+            }) { Text("تطبيق الإعدادات المتقدمة") }
         }
 
-        // ---- Wi-Fi schedule from app ----
+        // ============ جدولة الواي فاي ============
         var wifiOnTime by remember { mutableStateOf(prefs(context).getString("wifi_on_time", "07:00") ?: "07:00") }
         var wifiOffTime by remember { mutableStateOf(prefs(context).getString("wifi_off_time", "23:00") ?: "23:00") }
-        Section("جدولة الواي فاي من التطبيق") {
-            Field(wifiOnTime, { wifiOnTime = it }, "تشغيل الساعة (HH:mm)")
-            Field(wifiOffTime, { wifiOffTime = it }, "إيقاف الساعة (HH:mm)")
+        Section(
+            "جدولة الواي فاي من التطبيق",
+            "التطبيق هيشغل الواي فاي ويوقفه في الساعات اللي تختارها. لازم الموبايل يكون على واي فاي الراوتر وقت التنفيذ."
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TimeButton("تشغيل الواي فاي", wifiOnTime) { wifiOnTime = it }
+                TimeButton("إيقاف الواي فاي", wifiOffTime) { wifiOffTime = it }
+            }
             Button(onClick = {
                 fun schedule(time: String, action: String, code: Int): Boolean {
                     val parts = time.split(":")
@@ -519,187 +742,288 @@ fun AdvancedSettingsScreen(
                     alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, cal.timeInMillis, pending)
                     return true
                 }
-                val okOn = schedule(wifiOnTime.trim(), RouterAlarmReceiver.ACTION_WIFI_ON, 7101)
-                val okOff = schedule(wifiOffTime.trim(), RouterAlarmReceiver.ACTION_WIFI_OFF, 7102)
+                val okOn = schedule(wifiOnTime, RouterAlarmReceiver.ACTION_WIFI_ON, 7101)
+                val okOff = schedule(wifiOffTime, RouterAlarmReceiver.ACTION_WIFI_OFF, 7102)
                 prefs(context).edit()
-                    .putString("wifi_on_time", wifiOnTime.trim())
-                    .putString("wifi_off_time", wifiOffTime.trim()).apply()
+                    .putString("wifi_on_time", wifiOnTime)
+                    .putString("wifi_off_time", wifiOffTime).apply()
                 output = if (okOn && okOff)
-                    "اتجدول الواي فاي: تشغيل $wifiOnTime وإيقاف $wifiOffTime. لازم الموبايل يكون على واي فاي الراوتر وقت التنفيذ."
-                else "صيغة الوقت غلط، اكتبها HH:mm."
+                    "اتجدول الواي فاي: تشغيل $wifiOnTime وإيقاف $wifiOffTime كل يوم."
+                else "حصلت مشكلة في حفظ الجدولة، جرب تاني."
                 logEvent(context, "جدولة واي فاي $wifiOnTime/$wifiOffTime")
             }) { Text("حفظ الجدولة") }
         }
 
-        // ---- 6 Network ----
-        var netMode by remember { mutableStateOf("00") }
-        Section("الشبكة") {
-            Button(onClick = { run("عرض الشبكة") { api.networkSummary() } }) { Text("عرض الحالة وAPN والإيثرنت") }
+        // ============ 6) الشبكة ============
+        var netModeChoice by remember { mutableStateOf("تلقائي (الأفضل)") }
+        val netModeOptions = mapOf(
+            "تلقائي (الأفضل)" to "00",
+            "4G فقط" to "03",
+            "3G فقط" to "02"
+        )
+        Section(
+            "شبكة الموبايل",
+            "بيانات الشريحة ونوع الشبكة اللي الراوتر يتصل بيها."
+        ) {
+            Button(onClick = { run("عرض الشبكة") { api.networkSummary() } }) {
+                Text("عرض حالة الشبكة")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { run("تشغيل البيانات") { api.setMobileData(true) } }) {
-                    Text("تشغيل بيانات الجوال")
+                    Text("تشغيل الإنترنت")
                 }
                 OutlinedButton(onClick = { run("إيقاف البيانات") { api.setMobileData(false) } }) {
-                    Text("إيقاف بيانات الجوال")
+                    Text("إيقاف الإنترنت")
                 }
             }
-            Field(netMode, { netMode = it }, "وضع مفضل: 00 تلقائي، 03 ‏4G، 02 ‏3G")
+            Text("إيقاف الإنترنت بيوقف النت عن كل الأجهزة بس الواي فاي نفسه يفضل شغال.")
+            ChoiceRow("نوع الشبكة المفضل", netModeOptions.keys.toList(), netModeChoice) {
+                netModeChoice = it
+            }
             Button(onClick = {
-                run("وضع الشبكة") { api.setNetworkMode(netMode.trim()) }
-            }) { Text("تطبيق وضع الشبكة") }
+                run("نوع الشبكة") { api.setNetworkMode(netModeOptions[netModeChoice] ?: "00") }
+            }) { Text("تطبيق نوع الشبكة") }
         }
 
-        // ---- 7 Security ----
-        var dmzIp by remember { mutableStateOf("") }
-        var sipPort by remember { mutableStateOf("5060") }
+        // ============ 7) الحماية ============
+        var dmzDeviceName by remember { mutableStateOf("") }
         var filterValue by remember { mutableStateOf("") }
-        Section("الحماية والتصفية") {
-            Button(onClick = { run("عرض الحماية") { api.securitySummary() } }) { Text("عرض كل الحماية") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("جدار الحماية") { api.setFirewall(true) } }) { Text("جدار: تشغيل") }
-                OutlinedButton(onClick = { run("جدار الحماية") { api.setFirewall(false) } }) { Text("جدار: إيقاف") }
-                OutlinedButton(onClick = { run("UPnP") { api.setUpnp(true) } }) { Text("UPnP: تشغيل") }
-                OutlinedButton(onClick = { run("UPnP") { api.setUpnp(false) } }) { Text("UPnP: إيقاف") }
+        Section(
+            "الحماية",
+            "إعدادات أمان الراوتر. لو مش عارف ميزة بتعمل ايه سيبها زي ما هي، الشرح تحت كل واحدة."
+        ) {
+            Button(onClick = { run("عرض الحماية") { api.securitySummary() } }) {
+                Text("عرض حالة الحماية الحالية")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("NAT") { api.setNat(true) } }) { Text("NAT: 1") }
-                OutlinedButton(onClick = { run("NAT") { api.setNat(false) } }) { Text("NAT: 0") }
-            }
-            Field(dmzIp, { dmzIp = it }, "IP جهاز DMZ")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("DMZ") { api.setDmz(true, dmzIp.trim()) } }) { Text("DMZ: تشغيل") }
-                OutlinedButton(onClick = { run("DMZ") { api.setDmz(false, null) } }) { Text("DMZ: إيقاف") }
-            }
-            Field(sipPort, { sipPort = it }, "منفذ SIP ALG", numeric = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("SIP ALG") { api.setSipAlg(true, sipPort.trim()) } }) {
-                    Text("SIP: تشغيل")
+                OutlinedButton(onClick = { run("تشغيل جدار الحماية") { api.setFirewall(true) } }) {
+                    Text("جدار الحماية: تشغيل")
                 }
-                OutlinedButton(onClick = { run("SIP ALG") { api.setSipAlg(false, null) } }) { Text("SIP: إيقاف") }
+                OutlinedButton(onClick = { run("إيقاف جدار الحماية") { api.setFirewall(false) } }) {
+                    Text("جدار الحماية: إيقاف")
+                }
             }
-            Field(filterValue, { filterValue = it }, "قيمة تصفية (IP أو نطاق)")
+            Text("جدار الحماية بيصد الاتصالات المشبوهة من الإنترنت. الأفضل يفضل شغال.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    run("إضافة تصفية IP") { api.addFilterEntry("ip", filterValue.trim()) }
-                }) { Text("إضافة IP") }
-                OutlinedButton(onClick = {
-                    run("إضافة نطاق") { api.addFilterEntry("url", filterValue.trim()) }
-                }) { Text("إضافة نطاق") }
+                OutlinedButton(onClick = { run("تشغيل UPnP") { api.setUpnp(true) } }) {
+                    Text("UPnP: تشغيل")
+                }
+                OutlinedButton(onClick = { run("إيقاف UPnP") { api.setUpnp(false) } }) {
+                    Text("UPnP: إيقاف")
+                }
+            }
+            Text("UPnP بيخلي الألعاب والتطبيقات تفتح منافذ لوحدها. شغّله لو لعبة أو تطبيق طلب كده بس.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { run("NAT مخروطي") { api.setNat(true) } }) {
+                    Text("NAT: مخروطي")
+                }
+                OutlinedButton(onClick = { run("NAT متماثل") { api.setNat(false) } }) {
+                    Text("NAT: متماثل")
+                }
+            }
+            Text("وضع NAT بيأثر على الألعاب والمكالمات. المخروطي هو وضع راوترك الحالي والأفضل للألعاب غالبًا.")
+            Spacer(Modifier.height(4.dp))
+            Text("DMZ — فتح كل المنافذ لجهاز واحد", fontWeight = FontWeight.Bold)
+            Text("بيخلي جهاز واحد مكشوف للإنترنت بالكامل. استخدمه بس لو عارف بتعمل ايه، زي سيرفر ألعاب.")
+            if (devices.isNotEmpty()) {
+                ChoiceRow(
+                    "الجهاز",
+                    devices.map { it.displayName },
+                    dmzDeviceName.ifBlank { devices.first().displayName }
+                ) { dmzDeviceName = it }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    run("وضع تصفية IP") { api.setFilterMode("ip", true) }
-                }) { Text("IP: قائمة حظر") }
-                OutlinedButton(onClick = {
-                    run("وضع تصفية نطاقات") { api.setFilterMode("url", true) }
-                }) { Text("نطاقات: قائمة حظر") }
+                OutlinedButton(
+                    enabled = devices.isNotEmpty(),
+                    onClick = {
+                        val device = devices.firstOrNull { it.displayName == dmzDeviceName }
+                            ?: devices.firstOrNull()
+                        run("تشغيل DMZ") { api.setDmz(true, device?.ipAddress) }
+                    }
+                ) { Text("DMZ: تشغيل للجهاز ده") }
+                OutlinedButton(onClick = { run("إيقاف DMZ") { api.setDmz(false, null) } }) {
+                    Text("DMZ: إيقاف")
+                }
             }
-            Text("تصفية MAC والحظر: من تبويبي الأجهزة والمحظورة (صيغة E المتحقق منها).")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { run("تشغيل SIP ALG") { api.setSipAlg(true, "5060") } }) {
+                    Text("مكالمات SIP: تشغيل")
+                }
+                OutlinedButton(onClick = { run("إيقاف SIP ALG") { api.setSipAlg(false, null) } }) {
+                    Text("مكالمات SIP: إيقاف")
+                }
+            }
+            Text("SIP ALG خاص بمكالمات الإنترنت الصوتية. سيبه شغال زي ما هو إلا لو عندك مشكلة مكالمات.")
+            Spacer(Modifier.height(4.dp))
+            Text("حظر موقع أو عنوان", fontWeight = FontWeight.Bold)
+            Field(filterValue, { filterValue = it }, "الموقع أو العنوان اللي عاوز تحظره", "اكتب اسم الموقع زي example.com أو عنوان IP.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = filterValue.isNotBlank(),
+                    onClick = { run("حظر موقع") { api.addFilterEntry("url", filterValue.trim()) } }
+                ) { Text("حظر الموقع ده") }
+                OutlinedButton(
+                    enabled = filterValue.isNotBlank(),
+                    onClick = { run("حظر عنوان IP") { api.addFilterEntry("ip", filterValue.trim()) } }
+                ) { Text("حظر العنوان ده") }
+            }
+            Text("حظر الأجهزة نفسها من تبويب الأجهزة.")
         }
 
-        // ---- 8 System ----
-        var pingTarget by remember { mutableStateOf("8.8.8.8") }
-        var rebootTime by remember { mutableStateOf("04:00") }
-        var adminUser by remember { mutableStateOf("admin") }
+        // ============ 8) النظام ============
+        var rebootChoice by remember { mutableStateOf("كل أسبوع الساعة 04:00") }
         var adminCurrent by remember { mutableStateOf("") }
         var adminNew by remember { mutableStateOf("") }
         var adminConfirm by remember { mutableStateOf(false) }
         var pinCurrent by remember { mutableStateOf("") }
         var pinNew by remember { mutableStateOf("") }
-        Section("النظام") {
+        Section(
+            "النظام والتحديثات",
+            "معلومات الراوتر، فحص التحديث، وإعادة التشغيل المجدولة من الراوتر نفسه."
+        ) {
             Button(onClick = { run("معلومات النظام") { api.systemSummary() } }) {
-                Text("معلومات الجهاز والإشارة والوقت وPIN")
+                Text("عرض معلومات الراوتر والإشارة")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("SNTP") { api.setSntp(true) } }) { Text("SNTP: تشغيل") }
-                OutlinedButton(onClick = { run("SNTP") { api.setSntp(false) } }) { Text("SNTP: إيقاف") }
-                OutlinedButton(onClick = { run("فحص تحديث") { api.checkUpdate() } }) { Text("فحص تحديث") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { run("تحديث تلقائي") { api.setAutoUpdate(true) } }) {
+                OutlinedButton(onClick = { run("فحص تحديث") { api.checkUpdate() } }) {
+                    Text("فحص تحديث جديد")
+                }
+                OutlinedButton(onClick = { run("تشغيل التحديث التلقائي") { api.setAutoUpdate(true) } }) {
                     Text("تحديث تلقائي: تشغيل")
                 }
-                OutlinedButton(onClick = { run("تحديث تلقائي") { api.setAutoUpdate(false) } }) {
+                OutlinedButton(onClick = { run("إيقاف التحديث التلقائي") { api.setAutoUpdate(false) } }) {
                     Text("تحديث تلقائي: إيقاف")
                 }
             }
-            Field(pingTarget, { pingTarget = it }, "هدف التشخيص ping")
-            Button(onClick = { run("تشخيص ping") { api.pingDiagnosis(pingTarget.trim()) } }) {
-                Text("تشخيص")
+            Text("التحديث التلقائي بيخلي الراوتر يحدث نفسه بالليل. الأفضل يفضل شغال.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { run("تشغيل ضبط الوقت") { api.setSntp(true) } }) {
+                    Text("ضبط وقت الراوتر تلقائيًا: تشغيل")
+                }
+                OutlinedButton(onClick = { run("إيقاف ضبط الوقت") { api.setSntp(false) } }) {
+                    Text("إيقاف")
+                }
             }
-            Field(rebootTime, { rebootTime = it }, "وقت إعادة التشغيل المجدولة من الراوتر")
+            OutlinedButton(onClick = { run("اختبار الاتصال") { api.pingDiagnosis("8.8.8.8") } }) {
+                Text("اختبار الاتصال بالإنترنت")
+            }
+            Text("بيجرّب يوصل لخادم جوجل من الراوتر عشان نتأكد إن النت شغال فعلًا.")
+            Spacer(Modifier.height(4.dp))
+            Text("إعادة تشغيل مجدولة من الراوتر", fontWeight = FontWeight.Bold)
+            Text("الراوتر يعيد تشغيل نفسه لوحده في الوقت ده حتى لو التطبيق مقفول.")
+            ChoiceRow(
+                "الموعد",
+                listOf("كل يوم الساعة 04:00", "كل أسبوع الساعة 04:00", "كل يوم الساعة 03:00"),
+                rebootChoice
+            ) { rebootChoice = it }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
-                    run("عرض إعادة مجدولة") { api.scheduledRebootSummary() }
-                }) { Text("عرض المجدولة") }
+                    run("عرض إعادة التشغيل المجدولة") { api.scheduledRebootSummary() }
+                }) { Text("عرض الموعد الحالي") }
                 OutlinedButton(onClick = {
-                    run("تفعيل إعادة مجدولة") { api.setScheduledReboot(true, rebootTime.trim()) }
+                    val time = rebootChoice.takeLast(5)
+                    run("تفعيل إعادة التشغيل المجدولة") { api.setScheduledReboot(true, time) }
                 }) { Text("تفعيل") }
                 OutlinedButton(onClick = {
-                    run("إيقاف إعادة مجدولة") { api.setScheduledReboot(false, "") }
+                    run("إيقاف إعادة التشغيل المجدولة") { api.setScheduledReboot(false, "") }
                 }) { Text("إيقاف") }
             }
-            Field(adminUser, { adminUser = it }, "اسم مستخدم الأدمن")
-            Field(adminCurrent, { adminCurrent = it }, "باسورد الأدمن الحالي", password = true)
-            Field(adminNew, { adminNew = it }, "باسورد أدمن جديد", password = true)
+            Spacer(Modifier.height(4.dp))
+            Text("تغيير كلمة سر صفحة الراوتر", fontWeight = FontWeight.Bold)
+            Field(adminCurrent, { adminCurrent = it }, "كلمة السر الحالية", "كلمة سر دخول صفحة الراوتر الحالية.", password = true)
+            Field(adminNew, { adminNew = it }, "كلمة السر الجديدة", "اختار كلمة سر قوية واحفظها، هتحتاجها كل مرة تدخل.", password = true)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = adminConfirm, onCheckedChange = { adminConfirm = it })
-                Text("متأكد، وهسجل دخول بالباسورد الجديد بعدها")
+                Text("متأكد، وهسجل دخول بالجديدة بعدها")
             }
             Button(
-                enabled = adminConfirm,
+                enabled = adminConfirm && adminCurrent.isNotBlank() && adminNew.isNotBlank(),
                 onClick = {
-                    run("تغيير باسورد الأدمن") {
-                        api.changeAdminPassword(adminUser.trim(), adminCurrent, adminNew)
+                    run("تغيير كلمة سر الراوتر") {
+                        api.changeAdminPassword("admin", adminCurrent, adminNew)
                     }
                 }
-            ) { Text("تغيير باسورد الأدمن") }
-            Field(pinCurrent, { pinCurrent = it }, "PIN الشريحة الحالي", password = true, numeric = true)
-            Field(pinNew, { pinNew = it }, "PIN جديد (لتغيير PIN)", password = true, numeric = true)
-            Button(onClick = {
-                run("عملية PIN") { api.pinOperate("2", pinCurrent.trim(), pinNew.trim()) }
-            }) { Text("تغيير PIN الشريحة") }
+            ) { Text("تغيير كلمة السر") }
+            Spacer(Modifier.height(4.dp))
+            Text("رقم PIN الشريحة", fontWeight = FontWeight.Bold)
+            Text("لو الشريحة مقفولة بـPIN أو عاوز تغيره. سيبه لو مش بتستخدمه.")
+            Field(pinCurrent, { pinCurrent = it }, "PIN الحالي", "الرقم الحالي للشريحة.", password = true, numeric = true)
+            Field(pinNew, { pinNew = it }, "PIN الجديد", "الرقم الجديد اللي عاوزه.", password = true, numeric = true)
+            Button(
+                enabled = pinCurrent.isNotBlank() && pinNew.isNotBlank(),
+                onClick = { run("تغيير PIN الشريحة") { api.pinOperate("2", pinCurrent.trim(), pinNew.trim()) } }
+            ) { Text("تغيير PIN") }
         }
 
-        // ---- 9 DHCP ----
-        var dhcpStart by remember { mutableStateOf("192.168.1.100") }
-        var dhcpEnd by remember { mutableStateOf("192.168.1.200") }
-        var dhcpLease by remember { mutableStateOf("") }
-        var reserveMac by remember { mutableStateOf(devices.firstOrNull()?.macAddress ?: "") }
-        var reserveIp by remember { mutableStateOf("") }
-        var reserveName by remember { mutableStateOf("") }
-        Section("DHCP وحجز IP") {
-            Button(onClick = { run("عرض DHCP") { api.dhcpSummary() } }) { Text("عرض إعدادات DHCP") }
-            Field(dhcpStart, { dhcpStart = it }, "بداية النطاق")
-            Field(dhcpEnd, { dhcpEnd = it }, "نهاية النطاق")
-            Field(dhcpLease, { dhcpLease = it }, "مدة الإيجار بالثواني (اختياري)", numeric = true)
+        // ============ 9) DHCP ============
+        var dhcpRangeChoice by remember { mutableStateOf("192.168.1.100 إلى 192.168.1.200 (الحالي)") }
+        var dhcpLeaseChoice by remember { mutableStateOf("يوم واحد (الحالي)") }
+        var reserveDeviceName by remember { mutableStateOf("") }
+        val dhcpRanges = mapOf(
+            "192.168.1.100 إلى 192.168.1.200 (الحالي)" to ("192.168.1.100" to "192.168.1.200"),
+            "192.168.1.2 إلى 192.168.1.254 (أجهزة أكتر)" to ("192.168.1.2" to "192.168.1.254"),
+            "192.168.1.100 إلى 192.168.1.150 (أجهزة أقل)" to ("192.168.1.100" to "192.168.1.150")
+        )
+        val dhcpLeases = mapOf(
+            "يوم واحد (الحالي)" to "86400",
+            "12 ساعة" to "43200",
+            "أسبوع" to "604800"
+        )
+        Section(
+            "عناوين الأجهزة DHCP",
+            "الراوتر بيوزع عنوان لكل جهاز. هنا تقدر تشوف الإعدادات أو تثبت عنوان لجهاز معين عشان ما يتغيرش."
+        ) {
+            Button(onClick = { run("عرض DHCP") { api.dhcpSummary() } }) {
+                Text("عرض إعدادات العناوين")
+            }
+            ChoiceRow("نطاق العناوين", dhcpRanges.keys.toList(), dhcpRangeChoice) {
+                dhcpRangeChoice = it
+            }
+            ChoiceRow("العنوان يفضل مع الجهاز لمدة", dhcpLeases.keys.toList(), dhcpLeaseChoice) {
+                dhcpLeaseChoice = it
+            }
             Button(onClick = {
-                run("نطاق DHCP") {
-                    api.setDhcpRange(dhcpStart.trim(), dhcpEnd.trim(), dhcpLease.trim().ifBlank { null })
+                val range = dhcpRanges[dhcpRangeChoice] ?: ("192.168.1.100" to "192.168.1.200")
+                run("تطبيق نطاق العناوين") {
+                    api.setDhcpRange(range.first, range.second, dhcpLeases[dhcpLeaseChoice])
                 }
-            }) { Text("تطبيق النطاق") }
-            Field(reserveMac, { reserveMac = it }, "MAC للحجز")
-            Field(reserveIp, { reserveIp = it }, "IP ثابت")
-            Field(reserveName, { reserveName = it }, "اسم الجهاز")
-            Button(onClick = {
-                run("حجز IP") {
-                    api.addDhcpReservation(reserveMac.trim(), reserveIp.trim(), reserveName.trim())
-                }
-            }) { Text("إضافة حجز IP ثابت") }
+            }) { Text("تطبيق النطاق والمدة") }
+            Spacer(Modifier.height(4.dp))
+            Text("تثبيت عنوان لجهاز", fontWeight = FontWeight.Bold)
+            Text("الجهاز هياخد نفس العنوان كل مرة يتصل. مفيد للكاميرات والطابعات.")
+            if (devices.isEmpty()) {
+                Text("مفيش أجهزة متصلة ظاهرة دلوقتي.")
+            } else {
+                ChoiceRow(
+                    "الجهاز",
+                    devices.map { it.displayName },
+                    reserveDeviceName.ifBlank { devices.first().displayName }
+                ) { reserveDeviceName = it }
+                Button(onClick = {
+                    val device = devices.firstOrNull { it.displayName == reserveDeviceName }
+                        ?: devices.first()
+                    run("تثبيت عنوان جهاز") {
+                        api.addDhcpReservation(device.macAddress, device.ipAddress, device.displayName)
+                    }
+                }) { Text("تثبيت عنوان الجهاز ده الحالي") }
+            }
         }
 
-        // ---- Alerts ----
+        // ============ التنبيهات ============
         var alertNewDevice by remember { mutableStateOf(prefs(context).getBoolean("alert_new_device", true)) }
         var alertSms by remember { mutableStateOf(prefs(context).getBoolean("alert_sms", true)) }
         var alertSignal by remember { mutableStateOf(prefs(context).getBoolean("alert_signal", true)) }
         var alertUsage by remember { mutableStateOf(prefs(context).getBoolean("alert_usage", true)) }
         var alertOffline by remember { mutableStateOf(prefs(context).getBoolean("alert_offline", true)) }
-        Section("التنبيهات") {
-            SwitchRow("جهاز جديد اتصل", alertNewDevice) { alertNewDevice = it }
-            SwitchRow("رسالة SMS جديدة", alertSms) { alertSms = it }
-            SwitchRow("الإشارة ضعفت", alertSignal) { alertSignal = it }
-            SwitchRow("الاستهلاك قرب الحد الشهري", alertUsage) { alertUsage = it }
-            SwitchRow("الراوتر فصل/رجع", alertOffline) { alertOffline = it }
+        Section(
+            "التنبيهات",
+            "شغّل اللي يهمك بس. الفحص بيتم وانت فاتح التطبيق، وفحص الأجهزة الدوري شغال من تبويب المزايا."
+        ) {
+            SwitchRow("جهاز جديد اتصل", "تنبيه لما جهاز أول مرة يدخل الشبكة.", alertNewDevice) { alertNewDevice = it }
+            SwitchRow("رسالة جديدة على الشريحة", "تنبيه لما توصل SMS على شريحة الراوتر.", alertSms) { alertSms = it }
+            SwitchRow("الإشارة ضعفت", "تنبيه لما إشارة الشبكة تبقى ضعيفة.", alertSignal) { alertSignal = it }
+            SwitchRow("الاستهلاك قرب الحد", "تنبيه لما استهلاك الشهر يقرب من الحد اللي اخترته فوق.", alertUsage) { alertUsage = it }
+            SwitchRow("الراوتر فصل أو رجع", "تنبيه لما الاتصال يقطع أو يرجع.", alertOffline) { alertOffline = it }
             Button(onClick = {
                 val p = prefs(context)
                 p.edit()
@@ -755,62 +1079,77 @@ fun AdvancedSettingsScreen(
                     if (notes.isEmpty()) "اتحفظت التنبيهات واتفحصت: مفيش حاجة تستاهل تنبيه دلوقتي."
                     else "تنبيهات:\n" + notes.joinToString("\n")
                 }
-            }) { Text("حفظ وفحص التنبيهات دلوقتي") }
-            Text("الفحص بيتم وانت فاتح التطبيق، وفحص الأجهزة الدوري شغال من تبويب المزايا.")
+            }) { Text("حفظ وفحص دلوقتي") }
         }
 
-        // ---- Event log + backup/restore + app lock ----
-        var backupText by remember { mutableStateOf("") }
+        // ============ سجل ونسخ احتياطي وقفل ============
         var newPin by remember { mutableStateOf("") }
-        Section("سجل الأحداث والنسخ الاحتياطي وقفل التطبيق") {
-            Button(onClick = {
-                output = prefs(context).getString("event_log", "")?.ifBlank { "السجل فاضي." }
-                    ?: "السجل فاضي."
-            }) { Text("عرض سجل الأحداث") }
-            OutlinedButton(onClick = {
-                prefs(context).edit().remove("event_log").apply()
-                output = "اتمسح سجل الأحداث."
-            }) { Text("مسح السجل") }
-            Button(onClick = {
-                val p = prefs(context)
-                backupText = p.all.entries
-                    .filter { it.key != "app_lock_hash" && !it.key.startsWith("usage_") }
-                    .joinToString("\n") { "${it.key}=${it.value}" }
-                output = "اتجهزت نسخة إعدادات التطبيق في الخانة تحت (من غير باسوردات). انسخها واحفظها."
-            }) { Text("تصدير نسخة احتياطية") }
-            Field(backupText, { backupText = it }, "النسخة الاحتياطية (للصق عند الاستعادة)", singleLine = false)
-            OutlinedButton(onClick = {
-                val editor = prefs(context).edit()
-                var count = 0
-                backupText.lines().forEach { line ->
-                    val idx = line.indexOf('=')
-                    if (idx > 0) {
-                        val key = line.substring(0, idx).trim()
-                        val value = line.substring(idx + 1)
-                        if (key != "app_lock_hash") {
-                            when {
-                                value == "true" || value == "false" ->
-                                    editor.putBoolean(key, value == "true")
-                                value.toLongOrNull() != null && key == "sms_count" ->
-                                    editor.putInt(key, value.toInt())
-                                else -> editor.putString(key, value)
+        Section(
+            "سجل الأحداث والنسخ الاحتياطي وقفل التطبيق",
+            "سجل بكل اللي عملته من التطبيق، ونسخة من إعدادات التطبيق تقدر تحفظها وترجعها، وقفل للتطبيق نفسه."
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    output = prefs(context).getString("event_log", "")?.ifBlank { "السجل فاضي." }
+                        ?: "السجل فاضي."
+                }) { Text("عرض سجل الأحداث") }
+                OutlinedButton(onClick = {
+                    prefs(context).edit().remove("event_log").apply()
+                    output = "اتمسح سجل الأحداث."
+                }) { Text("مسح السجل") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    val p = prefs(context)
+                    val backup = p.all.entries
+                        .filter { it.key != "app_lock_hash" && !it.key.startsWith("usage_") }
+                        .joinToString("\n") { "${it.key}=${it.value}" }
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("flybox-backup", backup))
+                    output = "اتنسخت نسخة إعدادات التطبيق (من غير كلمات سر). الصقها في ملاحظة واحفظها."
+                }) { Text("نسخ نسخة احتياطية") }
+                OutlinedButton(onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
+                    if (text.isBlank()) {
+                        output = "مفيش حاجة منسوخة. انسخ النسخة الاحتياطية الأول وبعدين دوس استعادة."
+                    } else {
+                        val editor = prefs(context).edit()
+                        var count = 0
+                        text.lines().forEach { line ->
+                            val idx = line.indexOf('=')
+                            if (idx > 0) {
+                                val key = line.substring(0, idx).trim()
+                                val value = line.substring(idx + 1)
+                                if (key != "app_lock_hash") {
+                                    when {
+                                        value == "true" || value == "false" ->
+                                            editor.putBoolean(key, value == "true")
+                                        value.toLongOrNull() != null && key == "sms_count" ->
+                                            editor.putInt(key, value.toInt())
+                                        else -> editor.putString(key, value)
+                                    }
+                                    count++
+                                }
                             }
-                            count++
                         }
+                        editor.apply()
+                        output = "استُعيدت $count قيمة من النسخة الاحتياطية."
+                        logEvent(context, "استعادة نسخة احتياطية ($count)")
                     }
-                }
-                editor.apply()
-                output = "استُعيدت $count قيمة من النسخة الاحتياطية."
-                logEvent(context, "استعادة نسخة احتياطية ($count)")
-            }) { Text("استعادة النسخة") }
-            Field(newPin, { newPin = it.filter { c -> c.isDigit() }.take(8) }, "PIN قفل التطبيق (4-8 أرقام)", password = true, numeric = true)
+                }) { Text("استعادة من المنسوخ") }
+            }
+            Text("الاستعادة بتقرا النسخة اللي نسختها قبل كده من الحافظة على طول، من غير ما تلصق في خانة.")
+            Spacer(Modifier.height(4.dp))
+            Text("قفل التطبيق", fontWeight = FontWeight.Bold)
+            Field(newPin, { newPin = it.filter { c -> c.isDigit() }.take(8) }, "رقم PIN من 4 لـ8 أرقام", "هيتطلب كل ما تفتح التطبيق، أو تفتح بالبصمة لو متاحة.", password = true, numeric = true)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
                     if (newPin.length < 4) {
                         output = "PIN لازم 4 أرقام على الأقل."
                     } else {
                         prefs(context).edit().putString("app_lock_hash", sha256(newPin)).apply()
-                        output = "اتفعل قفل التطبيق بـPIN (والبصمة لو متاحة). هيطلب الفتح عند تشغيل التطبيق."
+                        output = "اتفعل قفل التطبيق. هيطلب PIN أو بصمة عند الفتح."
                         logEvent(context, "تفعيل قفل التطبيق")
                     }
                 }) { Text("تفعيل القفل") }
@@ -819,15 +1158,18 @@ fun AdvancedSettingsScreen(
                     output = "اتلغى قفل التطبيق."
                 }) { Text("إلغاء القفل") }
             }
-            Text("ويدجت الشاشة الرئيسية والاختصارات (حظر سريع/إعادة تشغيل/ضيف) متاحين من لانشر الموبايل بعد التثبيت.")
+            Text("ويدجت الشاشة الرئيسية والاختصارات (حظر سريع/إعادة تشغيل/ضيف) متاحين من لانشر الموبايل.")
         }
 
-        // ---- Probe ----
-        Section("الفحص التشخيصي للمسارات") {
-            Text("بيجرّب قراءة فقط على كل المسارات المرشحة ويعرض HTTP والكود وأسماء الوسوم، من غير قيم أو باسورد أو توكن. ابعت التقرير لو ميزة قالت غير متاحة.")
+        // ============ صيانة — آخر الشاشة ============
+        Section(
+            "صيانة",
+            "دي أدوات تشخيص بس، مش هتحتاجها في الاستخدام اليومي. لو ميزة قالت إنها مش متاحة، شغّل الفحص ودوس نسخ النتيجة وابعت التقرير."
+        ) {
             Button(onClick = { run("الفحص التشخيصي") { api.probe() } }) {
                 Text("تشغيل الفحص التشخيصي")
             }
+            Text("الفحص بيقرا بس، مش بيغير أي إعداد، والتقرير من غير كلمات سر أو توكنات.")
         }
         Spacer(Modifier.height(24.dp))
     }

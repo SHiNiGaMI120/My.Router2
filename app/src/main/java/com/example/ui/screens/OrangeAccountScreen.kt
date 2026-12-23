@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -43,6 +45,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 
 @Composable
@@ -93,7 +96,7 @@ fun OrangeAccountScreen(
         }
 
         // 2) Signal strength
-        FeatureCard(title = "قوة إشارة الشبكة") {
+        FeatureCard(title = "قوة إشارة الشبكة", description = "إشارة الشبكة اللي الراوتر لاقطها دلوقتي. بتتحدث لوحدها مع تحديث التطبيق.") {
             val status = uiState.snapshot.status
             if (status.signalBars > 0 || status.rsrp != null) {
                 Text("الإشارة: ${status.signalBars} من ${status.maxSignalBars} شرط")
@@ -108,23 +111,36 @@ fun OrangeAccountScreen(
         }
 
         // 10) Package card (manual + official page in browser)
-        FeatureCard(title = "باقة My Orange") {
-            Text(
-                "أورانج بترفض فتح صفحتها جوه التطبيق ومفيش API رسمي، " +
-                    "فالمتبقي بيتكتب يدويًا هنا أو يتشاف من الصفحة الرسمية في المتصفح."
-            )
+        FeatureCard(title = "باقة My Orange", description = "متبقي الباقة عند أورانج. أورانج مش بتسمح بقراءته تلقائيًا، فاختار الرقم التقريبي أو شوفه من صفحتها الرسمية.") {
+            Text("اختار المتبقي التقريبي:", fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("10", "25", "50", "100", "200").forEach { gb ->
+                    if (draft.packageRemainingGb == gb) Button(onClick = { draft = draft.copy(packageRemainingGb = gb) }) { Text("$gb جيجا") } else OutlinedButton(onClick = { draft = draft.copy(packageRemainingGb = gb) }) { Text("$gb جيجا") }
+                }
+            }
             OutlinedTextField(
                 value = draft.packageRemainingGb,
                 onValueChange = { draft = draft.copy(packageRemainingGb = it) },
-                label = { Text("المتبقي بالجيجا (إدخال يدوي)") },
+                label = { Text("أو اكتب المتبقي بالجيجا بالظبط") },
                 modifier = Modifier.fillMaxWidth()
             )
-            OutlinedTextField(
-                value = draft.packageRenewalDate,
-                onValueChange = { draft = draft.copy(packageRenewalDate = it) },
-                label = { Text("تاريخ التجديد") },
-                modifier = Modifier.fillMaxWidth()
-            )
+            OutlinedButton(onClick = {
+                val cal = Calendar.getInstance()
+                DatePickerDialog(
+                    context,
+                    { _, year, month, day ->
+                        draft = draft.copy(
+                            packageRenewalDate = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day)
+                        )
+                    },
+                    cal.get(Calendar.YEAR), cal.get(Calendar.MONTH), cal.get(Calendar.DAY_OF_MONTH)
+                ).show()
+            }) {
+                Text(
+                    if (draft.packageRenewalDate.isBlank()) "اختيار تاريخ التجديد"
+                    else "تاريخ التجديد: ${draft.packageRenewalDate} — دوس للتغيير"
+                )
+            }
             if (saved.packageUpdatedAtMs > 0L) {
                 val label = remember(saved.packageUpdatedAtMs) {
                     SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
@@ -152,7 +168,7 @@ fun OrangeAccountScreen(
         }
 
         // 1) New device alert + 6) usage alert
-        FeatureCard(title = "التنبيهات") {
+        FeatureCard(title = "التنبيهات", description = "شغّل التنبيه اللي يهمك بالسويتش، واختار الحد من الأزرار الجاهزة.") {
             SwitchRow(
                 label = "تنبيه لما جهاز جديد يدخل الشبكة",
                 checked = draft.newDeviceAlertEnabled,
@@ -169,36 +185,30 @@ fun OrangeAccountScreen(
                     if (it) requestNotificationPermissionIfNeeded()
                 }
             )
-            OutlinedTextField(
-                value = usageGbText,
-                onValueChange = { usageGbText = it },
-                label = { Text("حد استهلاك الجلسة بالجيجا") },
-                modifier = Modifier.fillMaxWidth()
-            )
+            Text("نبهني لما استهلاك الجلسة يعدي:", fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("1", "5", "10", "25", "50").forEach { gb ->
+                    if (usageGbText == gb) Button(onClick = { usageGbText = gb }) { Text("$gb جيجا") } else OutlinedButton(onClick = { usageGbText = gb }) { Text("$gb جيجا") }
+                }
+            }
             Text("الفحص بيحصل مع تحديث التطبيق وكل 15 دقيقة في الخلفية طول ما الموبايل على واي فاي الراوتر.")
         }
 
         // 4) Scheduled reboot
-        FeatureCard(title = "إعادة تشغيل مجدولة") {
+        FeatureCard(title = "إعادة تشغيل مجدولة", description = "التطبيق يعيد تشغيل الراوتر كل يوم في الساعة اللي تختارها. لازم الموبايل يكون على واي فاي الراوتر وقتها.") {
             SwitchRow(
                 label = "إعادة تشغيل الراوتر يوميًا",
                 checked = draft.scheduledRebootEnabled,
                 onCheckedChange = { draft = draft.copy(scheduledRebootEnabled = it) }
             )
-            OutlinedTextField(
-                value = draft.scheduledRebootTime,
-                onValueChange = { draft = draft.copy(scheduledRebootTime = it) },
-                label = { Text("الوقت (ساعة:دقيقة)") },
-                modifier = Modifier.fillMaxWidth()
-            )
+            TimePickButton("ساعة إعادة التشغيل", draft.scheduledRebootTime) {
+                draft = draft.copy(scheduledRebootTime = it)
+            }
         }
 
         // 5) Scheduled block (app-side schedule, not router parental control)
-        FeatureCard(title = "حظر مجدول من التطبيق") {
-            Text(
-                "دي جدولة من التطبيق نفسه مش تحكم أبوي من الراوتر: التطبيق بيحظر الجهاز " +
-                    "في وقت البداية ويفك الحظر في وقت الفك، ولازم الموبايل يبقى على واي فاي الراوتر وقتها."
-            )
+        FeatureCard(title = "حظر مجدول من التطبيق", description = "التطبيق بيحظر الجهاز المختار في ساعة البداية ويفك الحظر في ساعة الفك. ده غير التحكم الأسري اللي في تبويب الإعدادات وبيشتغل من الراوتر نفسه.") {
+            Text("اختار الجهاز من القائمة والساعات من منتقي الوقت، وبعدين دوس حفظ تحت.")
             SwitchRow(
                 label = "حظر جهاز في أوقات محددة",
                 checked = draft.scheduledBlockEnabled,
@@ -275,19 +285,13 @@ fun OrangeAccountScreen(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = draft.scheduledBlockStart,
-                    onValueChange = { draft = draft.copy(scheduledBlockStart = it) },
-                    label = { Text("بداية الحظر") },
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = draft.scheduledBlockEnd,
-                    onValueChange = { draft = draft.copy(scheduledBlockEnd = it) },
-                    label = { Text("فك الحظر") },
-                    modifier = Modifier.weight(1f)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TimePickButton("الحظر يبدأ", draft.scheduledBlockStart) {
+                    draft = draft.copy(scheduledBlockStart = it)
+                }
+                TimePickButton("الحظر يتفك", draft.scheduledBlockEnd) {
+                    draft = draft.copy(scheduledBlockEnd = it)
+                }
             }
         }
 
@@ -305,7 +309,7 @@ fun OrangeAccountScreen(
         ) { Text("حفظ التنبيهات والجدولة") }
 
         // 3) SMS inbox
-        FeatureCard(title = "رسائل شريحة الراوتر") {
+        FeatureCard(title = "رسائل شريحة الراوتر", description = "الرسائل اللي وصلت على شريحة الراوتر. دوس قراءة وهتظهر تحت.") {
             OutlinedButton(onClick = onFetchSms, enabled = !uiState.isLoadingSms) {
                 Text(if (uiState.isLoadingSms) "جارٍ القراءة..." else "قراءة الرسائل")
             }
@@ -324,7 +328,7 @@ fun OrangeAccountScreen(
         }
 
         // 8) Guest Wi-Fi
-        FeatureCard(title = "شبكة الضيوف") {
+        FeatureCard(title = "شبكة الضيوف", description = "شبكة واي فاي منفصلة للضيوف عشان ما ياخدوش كلمة سر شبكتك الأساسية.") {
             val guest = uiState.guestWifi
             when {
                 guest == null -> Text("اضغط فحص عشان نشوف الراوتر بيطلع شبكة ضيوف ولا لأ.")
@@ -347,17 +351,17 @@ fun OrangeAccountScreen(
         }
 
         // 7) Wi-Fi QR share
-        FeatureCard(title = "مشاركة الواي فاي بـQR") {
+        FeatureCard(title = "مشاركة الواي فاي بـQR", description = "رمز يمسحه الضيف بكاميرا موبايله فيتصل بالشبكة على طول من غير ما يكتب كلمة السر.") {
             OutlinedTextField(
                 value = draft.wifiSsid,
                 onValueChange = { draft = draft.copy(wifiSsid = it) },
-                label = { Text("اسم الشبكة") },
+                label = { Text("اسم شبكة الواي فاي بتاعتك") },
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = draft.wifiPassword,
                 onValueChange = { draft = draft.copy(wifiPassword = it) },
-                label = { Text("كلمة سر الواي فاي") },
+                label = { Text("كلمة سر الشبكة") },
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedButton(onClick = { onSaveFeatureSettings(draft) }) {
@@ -377,7 +381,7 @@ fun OrangeAccountScreen(
                 )
                 Text("امسح الرمز بكاميرا الموبايل للاتصال بالشبكة.")
             } else {
-                Text("اكتب اسم الشبكة وكلمة السر عشان يظهر رمز QR.")
+                Text("اكتب اسم شبكتك وكلمة سرها مرة واحدة وهيظهر رمز QR ويتحفظ عندك.")
             }
         }
 
@@ -385,8 +389,26 @@ fun OrangeAccountScreen(
     }
 }
 
+
+/** Time button opening the phone time picker — no typing HH:mm. */
 @Composable
-private fun FeatureCard(title: String, content: @Composable () -> Unit) {
+private fun TimePickButton(label: String, value: String, onPicked: (String) -> Unit) {
+    val context = LocalContext.current
+    Column {
+        Text(label, fontWeight = FontWeight.Bold)
+        OutlinedButton(onClick = {
+            val parts = value.split(":")
+            val h = parts.getOrNull(0)?.toIntOrNull() ?: 9
+            val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            TimePickerDialog(context, { _, hour, minute ->
+                onPicked(String.format(Locale.US, "%02d:%02d", hour, minute))
+            }, h, m, true).show()
+        }) { Text("الساعة $value — دوس للتغيير") }
+    }
+}
+
+@Composable
+private fun FeatureCard(title: String, description: String = "", content: @Composable () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -397,6 +419,7 @@ private fun FeatureCard(title: String, content: @Composable () -> Unit) {
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
+            if (description.isNotBlank()) Text(description)
             content()
         }
     }
