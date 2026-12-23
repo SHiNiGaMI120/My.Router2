@@ -128,7 +128,7 @@
     <string name="msg_plan_cleared">تم مسح إعدادات الباقة.</string>
     <string name="label_device_traffic">الاستهلاك</string>
     <string name="device_traffic_unavailable">غير متاح من الراوتر</string>
-    <string name="nav_orange">My Orange</string>
+    <string name="nav_orange">المزايا</string>
     <string name="orange_home_title">باقة My Orange • Home 5G</string>
     <string name="orange_home_subtitle">متابعة الاستهلاك والباقة من خدمة أورنچ الرسمية</string>
     <string name="orange_web_title">حساب Orange Home Wireless</string>
