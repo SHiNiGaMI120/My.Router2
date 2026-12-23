@@ -12,4 +12,8 @@
         <domain includeSubdomains="false">10.0.2.2</domain>
         <domain includeSubdomains="false">localhost</domain>
     </domain-config>
+    <!-- Orange redirects the package page through plain HTTP on this host only. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">notify.orange.eg</domain>
+    </domain-config>
 </network-security-config>
