@@ -34,7 +34,8 @@ enum class AppTab {
     DASHBOARD,
     DEVICES,
     BLOCKED,
-    ORANGE
+    ORANGE,
+    ADVANCED
 }
 
 enum class BandFilter {
@@ -122,6 +123,10 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     private val featureStorage = FeatureSettingsStorage(application)
     private val localNetworkHelper = LocalNetworkHelper(application)
     private val client = HiLinkClient(localNetworkHelper)
+
+    /** Shared authenticated client for the advanced settings screen. */
+    val hiLinkClient: HiLinkClient
+        get() = client
 
     private val _uiState = MutableStateFlow(RouterUiState())
     val uiState: StateFlow<RouterUiState> = _uiState.asStateFlow()
