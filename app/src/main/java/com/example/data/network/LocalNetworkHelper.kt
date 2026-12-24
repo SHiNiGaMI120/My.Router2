@@ -3,26 +3,53 @@ package com.example.data.network
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Network
 import java.net.Inet4Address
 
 class LocalNetworkHelper(context: Context) {
 
     private val appContext = context.applicationContext
 
-    fun isConnectedToWifiOrLan(): Boolean {
+    @Suppress("DEPRECATION")
+    fun findWifiOrLanNetwork(): Network? {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null
+        val active = cm.activeNetwork
+        if (active != null) {
+            val activeCaps = cm.getNetworkCapabilities(active)
+            if (activeCaps != null &&
+                (activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+            ) {
+                return active
+            }
+        }
+        return cm.allNetworks.firstOrNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@firstOrNull false
+            (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun isVpnActive(): Boolean {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        val activeCaps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return true
+        return cm.allNetworks.any { net ->
+            cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
     }
+
+    fun isConnectedToWifiOrLan(): Boolean = findWifiOrLanNetwork() != null
 
     fun getLocalIpv4Address(): String? {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return null
-        val activeNetwork = cm.activeNetwork ?: return null
-        val linkProps = cm.getLinkProperties(activeNetwork) ?: return null
+        val network = findWifiOrLanNetwork() ?: cm.activeNetwork ?: return null
+        val linkProps = cm.getLinkProperties(network) ?: return null
         return linkProps.linkAddresses
             .mapNotNull { it.address as? Inet4Address }
             .firstOrNull { !it.isLoopbackAddress && isPrivateIpv4(it.hostAddress.orEmpty()) }

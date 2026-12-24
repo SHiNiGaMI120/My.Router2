@@ -3,24 +3,22 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.background.ScheduleManager
 import com.example.data.model.BlockedDevice
 import com.example.data.model.ConnectedDevice
 import com.example.data.model.DashboardSnapshot
 import com.example.data.model.DataPlanSettings
-import com.example.data.model.FeatureSettings
-import com.example.data.model.GuestWifiState
-import com.example.data.model.RouterSms
 import com.example.data.model.RouterCredentials
 import com.example.data.model.RouterErrorType
 import com.example.data.model.RouterException
+import com.example.data.model.WidgetSnapshot
 import com.example.data.model.WifiBand
 import com.example.data.network.HiLinkClient
 import com.example.data.network.LocalNetworkHelper
+import com.example.data.storage.AppPreferencesStorage
 import com.example.data.storage.CredentialStorage
-import com.example.data.schedule.FeatureAlertChecker
-import com.example.data.schedule.RouterScheduler
-import com.example.data.storage.FeatureSettingsStorage
 import com.example.data.storage.QuotaStorage
+import com.example.widget.FlyboxWidgetProvider
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,8 +32,8 @@ enum class AppTab {
     DASHBOARD,
     DEVICES,
     BLOCKED,
-    ORANGE,
-    ADVANCED
+    FEATURES,
+    SETTINGS
 }
 
 enum class BandFilter {
@@ -89,13 +87,8 @@ data class RouterUiState(
     // Sanitized MAC filter structure diagnostic
     val macFilterStructureText: String? = null,
     val isLoadingMacStructure: Boolean = false,
-    // Feature settings (alerts, schedules, QR, manual package)
-    val featureSettings: FeatureSettings = FeatureSettings(),
-    val smsInbox: List<RouterSms> = emptyList(),
-    val smsMessage: String? = null,
-    val isLoadingSms: Boolean = false,
-    val guestWifi: GuestWifiState? = null,
-    val isLoadingGuestWifi: Boolean = false
+    // Network / VPN indicator
+    val isVpnActive: Boolean = false
 ) {
     val filteredConnectedDevices: List<ConnectedDevice>
         get() {
@@ -120,13 +113,9 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     private val storage = CredentialStorage(application)
     private val quotaStorage = QuotaStorage(application)
-    private val featureStorage = FeatureSettingsStorage(application)
+    val prefsStorage = AppPreferencesStorage(application)
     private val localNetworkHelper = LocalNetworkHelper(application)
-    private val client = HiLinkClient(localNetworkHelper)
-
-    /** Shared authenticated client for the advanced settings screen. */
-    val hiLinkClient: HiLinkClient
-        get() = client
+    val hiLinkClient = HiLinkClient(localNetworkHelper)
 
     private val _uiState = MutableStateFlow(RouterUiState())
     val uiState: StateFlow<RouterUiState> = _uiState.asStateFlow()
@@ -145,8 +134,51 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 passwordInput = saved?.password ?: it.passwordInput,
                 hasSavedCredentials = saved != null,
                 dataPlan = savedPlan,
-                featureSettings = featureStorage.load()
+                isVpnActive = localNetworkHelper.isVpnActive()
             )
+        }
+        // Keep configured AlarmManager schedules armed when app opens
+        runCatching {
+            val schedules = prefsStorage.getSchedules()
+            if (schedules.dailyRebootEnabled || schedules.blockScheduleEnabled || schedules.wifiScheduleEnabled) {
+                ScheduleManager.syncAll(application, schedules)
+            }
+        }
+    }
+
+    private fun recordSnapshotSideEffects(snapshot: DashboardSnapshot) {
+        val app = getApplication<Application>()
+        if (snapshot.traffic.hasMonthlyStats) {
+            val monthBytes = snapshot.traffic.monthDownloadBytes + snapshot.traffic.monthUploadBytes
+            prefsStorage.recordUsagePoint(monthBytes)
+        }
+        val monthTotal = snapshot.traffic.monthDownloadBytes + snapshot.traffic.monthUploadBytes
+        val sessionTotal = snapshot.traffic.currentDownloadBytes + snapshot.traffic.currentUploadBytes
+        prefsStorage.saveWidgetSnapshot(
+            WidgetSnapshot(
+                signalBars = snapshot.status.signalBars,
+                maxSignalBars = snapshot.status.maxSignalBars,
+                networkLabel = snapshot.status.networkTypeLabel,
+                monthTotalBytes = monthTotal,
+                sessionTotalBytes = sessionTotal,
+                hasMonthlyStats = snapshot.traffic.hasMonthlyStats,
+                hasSessionStats = snapshot.traffic.hasSessionStats,
+                connectedCount = snapshot.connectedDevices.size,
+                updatedEpochMs = System.currentTimeMillis()
+            )
+        )
+        runCatching { FlyboxWidgetProvider.refreshAll(app) }
+    }
+
+    fun handleShortcutAction(action: String?) {
+        when (action) {
+            "com.example.flybox.SHORTCUT_QUICK_BLOCK" -> selectTab(AppTab.DEVICES)
+            "com.example.flybox.SHORTCUT_REBOOT" -> {
+                if (_uiState.value.isAuthenticated) {
+                    requestConfirmAction(PendingConfirmAction.RebootRouter)
+                }
+            }
+            "com.example.flybox.SHORTCUT_GUEST_WIFI" -> selectTab(AppTab.SETTINGS)
         }
     }
 
@@ -236,7 +268,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isLoadingMacStructure = true) }
         viewModelScope.launch {
             try {
-                val structure = client.fetchMacFilterExStructure()
+                val structure = hiLinkClient.fetchMacFilterExStructure()
                 _uiState.update {
                     it.copy(
                         macFilterStructureText = structure,
@@ -293,10 +325,11 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isLoggingIn = true, loginError = null) }
         viewModelScope.launch {
             try {
-                client.login(credentials)
+                hiLinkClient.login(credentials)
                 storage.save(credentials)
-                val snapshot = client.fetchDashboardSnapshot()
-                FeatureAlertChecker.check(getApplication<Application>(), featureStorage, snapshot)
+                val snapshot = hiLinkClient.fetchDashboardSnapshot()
+                recordSnapshotSideEffects(snapshot)
+                prefsStorage.appendEvent("دخول", "تم الاتصال بالراوتر $host.")
                 _uiState.update {
                     it.copy(
                         isLoggingIn = false,
@@ -306,7 +339,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                         snapshot = snapshot,
                         refreshError = null,
                         autoRefreshCountdownSec = AUTO_REFRESH_SECONDS,
-                        activeTab = AppTab.DASHBOARD
+                        activeTab = AppTab.DASHBOARD,
+                        isVpnActive = localNetworkHelper.isVpnActive()
                     )
                 }
                 startAutoRefreshIfNeeded()
@@ -333,7 +367,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
 
     fun confirmDeleteSavedCredentials() {
         storage.clear()
-        client.clearSession()
+        hiLinkClient.clearSession()
         stopAutoRefresh()
         _uiState.update {
             it.copy(
@@ -353,7 +387,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     fun logout() {
         stopAutoRefresh()
         viewModelScope.launch {
-            client.logout()
+            hiLinkClient.logout()
             _uiState.update {
                 it.copy(
                     isAuthenticated = false,
@@ -378,15 +412,15 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun performRefresh() {
         _uiState.update { it.copy(isRefreshing = true) }
         try {
-            val snapshot = client.fetchDashboardSnapshot()
-            FeatureAlertChecker.check(getApplication<Application>(), featureStorage, snapshot)
+            val snapshot = hiLinkClient.fetchDashboardSnapshot()
+            recordSnapshotSideEffects(snapshot)
             _uiState.update {
                 it.copy(
                     snapshot = snapshot,
-                    featureSettings = featureStorage.load(),
                     isRefreshing = false,
                     refreshError = null,
-                    autoRefreshCountdownSec = AUTO_REFRESH_SECONDS
+                    autoRefreshCountdownSec = AUTO_REFRESH_SECONDS,
+                    isVpnActive = localNetworkHelper.isVpnActive()
                 )
             }
         } catch (e: RouterException) {
@@ -485,7 +519,8 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             try {
-                client.rebootRouter()
+                hiLinkClient.rebootRouter()
+                prefsStorage.appendEvent("راوتر", "تم إرسال أمر إعادة التشغيل.")
                 _uiState.update {
                     it.copy(
                         isRebooting = false,
@@ -540,7 +575,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             try {
-                val updatedSnapshot = client.setDeviceBlocked(
+                val updatedSnapshot = hiLinkClient.setDeviceBlocked(
                     macAddress = macAddress,
                     hostName = hostName,
                     block = block,
@@ -558,6 +593,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                 )
+                recordSnapshotSideEffects(updatedSnapshot)
                 _uiState.update {
                     it.copy(
                         snapshot = updatedSnapshot,
@@ -572,6 +608,7 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     "تم فك حظر «$hostName» بنجاح وتحديث القائمة."
                 }
+                prefsStorage.appendEvent(if (block) "حظر" else "فك حظر", msg)
                 showBanner(msg, isError = false)
             } catch (e: RouterException) {
                 _uiState.update {
@@ -595,96 +632,6 @@ class RouterViewModel(application: Application) : AndroidViewModel(application) 
                     else it
                 }
                 startAutoRefreshIfNeeded()
-            }
-        }
-    }
-
-
-    fun saveFeatureSettings(settings: FeatureSettings) {
-        val timesValid = listOf(
-            settings.scheduledRebootTime,
-            settings.scheduledBlockStart,
-            settings.scheduledBlockEnd
-        ).all { RouterScheduler.parseTime(it) != null }
-        if (!timesValid) {
-            showBanner("اكتب الأوقات بصيغة ساعة:دقيقة مثل 04:00.", isError = true)
-            return
-        }
-        if (settings.scheduledBlockEnabled && settings.scheduledBlockMac.isBlank()) {
-            showBanner("اختار جهاز للحظر المجدول الأول.", isError = true)
-            return
-        }
-        featureStorage.save(settings)
-        RouterScheduler.scheduleAll(getApplication<Application>(), settings)
-        _uiState.update { it.copy(featureSettings = settings) }
-        showBanner("تم حفظ إعدادات المزايا والجدولة.")
-    }
-
-    fun fetchSmsInbox() {
-        if (_uiState.value.isLoadingSms || !_uiState.value.isAuthenticated) return
-        _uiState.update { it.copy(isLoadingSms = true, smsMessage = null) }
-        viewModelScope.launch {
-            try {
-                val sms = client.fetchSmsInbox()
-                _uiState.update {
-                    it.copy(
-                        smsInbox = sms,
-                        isLoadingSms = false,
-                        smsMessage = if (sms.isEmpty()) "مفيش رسائل في شريحة الراوتر." else null
-                    )
-                }
-            } catch (e: RouterException) {
-                _uiState.update { it.copy(isLoadingSms = false, smsMessage = e.message) }
-            } catch (_: Exception) {
-                _uiState.update {
-                    it.copy(isLoadingSms = false, smsMessage = "تعذّر قراءة رسائل الشريحة من الراوتر.")
-                }
-            }
-        }
-    }
-
-    fun fetchGuestWifi() {
-        if (_uiState.value.isLoadingGuestWifi || !_uiState.value.isAuthenticated) return
-        _uiState.update { it.copy(isLoadingGuestWifi = true) }
-        viewModelScope.launch {
-            try {
-                val state = client.fetchGuestWifiState()
-                _uiState.update { it.copy(guestWifi = state, isLoadingGuestWifi = false) }
-            } catch (e: RouterException) {
-                _uiState.update {
-                    it.copy(
-                        guestWifi = GuestWifiState(supported = false, message = e.message),
-                        isLoadingGuestWifi = false
-                    )
-                }
-            } catch (_: Exception) {
-                _uiState.update {
-                    it.copy(
-                        guestWifi = GuestWifiState(
-                            supported = false,
-                            message = "تعذّر قراءة شبكة الضيوف من الراوتر."
-                        ),
-                        isLoadingGuestWifi = false
-                    )
-                }
-            }
-        }
-    }
-
-    fun setGuestWifiEnabled(enabled: Boolean) {
-        if (_uiState.value.isLoadingGuestWifi || !_uiState.value.isAuthenticated) return
-        _uiState.update { it.copy(isLoadingGuestWifi = true) }
-        viewModelScope.launch {
-            try {
-                val state = client.setGuestWifiEnabled(enabled)
-                _uiState.update { it.copy(guestWifi = state, isLoadingGuestWifi = false) }
-                showBanner(if (enabled) "تم تشغيل شبكة الضيوف." else "تم قفل شبكة الضيوف.")
-            } catch (e: RouterException) {
-                _uiState.update { it.copy(isLoadingGuestWifi = false) }
-                showBanner(e.message, isError = true)
-            } catch (_: Exception) {
-                _uiState.update { it.copy(isLoadingGuestWifi = false) }
-                showBanner("تعذّر تعديل شبكة الضيوف.", isError = true)
             }
         }
     }

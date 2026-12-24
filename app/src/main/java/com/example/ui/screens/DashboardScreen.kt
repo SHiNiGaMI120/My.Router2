@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Block
@@ -34,12 +33,15 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FamilyRestroom
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -74,10 +76,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.UsageHistoryPoint
 import com.example.data.network.LocalNetworkHelper
 import com.example.ui.components.LtrMonoText
 import com.example.ui.components.SignalArcHero
 import com.example.ui.components.StatusPill
+import com.example.ui.components.UsageHistoryChart
 import com.example.ui.theme.DangerCoral
 import com.example.ui.theme.DangerCoralContainer
 import com.example.ui.theme.OrangeBright
@@ -97,7 +101,9 @@ fun DashboardScreen(
     onRebootClick: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenBlocked: () -> Unit,
-    onOpenOrange: () -> Unit = {},
+    onOpenFeatures: () -> Unit = {},
+    onOpenSettingsTab: () -> Unit = {},
+    usageHistory: List<UsageHistoryPoint> = emptyList(),
     onCopyMacStructureClick: ((String) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -192,50 +198,27 @@ fun DashboardScreen(
             }
         }
 
-        // Orange Home Wireless account access (official Orange website)
-        item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, OrangePrimary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenOrange)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(16.dp)
+        // VPN warning banner
+        if (uiState.isVpnActive) {
+            item {
+                Surface(
+                    color = OrangePrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, OrangePrimary.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("vpn_warning_banner")
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = OrangePrimary.copy(alpha = 0.14f),
-                        modifier = Modifier.size(48.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.DataUsage,
-                                contentDescription = null,
-                                tint = OrangePrimary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = OrangeBright)
                         Text(
-                            text = stringResource(R.string.orange_home_title),
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "تم رصد VPN مفعّل. يحاول التطبيق الربط المباشر بشبكة الواي فاي، وإذا فشل الاتصال بالراوتر فأوقف VPN مؤقتًا.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = stringResource(R.string.orange_home_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowForward,
-                        contentDescription = null,
-                        tint = OrangePrimary
-                    )
                 }
             }
         }
@@ -402,6 +385,35 @@ fun DashboardScreen(
             }
         }
 
+        // Quick jump buttons to Parental Controls / Settings & Features
+        item {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onOpenSettingsTab,
+                    border = BorderStroke(1.dp, OrangePrimary.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Rounded.FamilyRestroom, contentDescription = null, tint = OrangeBright, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("التحكم الأسري", color = OrangeBright)
+                }
+                OutlinedButton(
+                    onClick = onOpenFeatures,
+                    border = BorderStroke(1.dp, SignalTeal.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = SignalTeal, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("المزايا والجدولة", color = SignalTeal)
+                }
+            }
+        }
+
         // Current Session traffic card (from /api/monitoring/traffic-statistics)
         item {
             Surface(
@@ -546,8 +558,8 @@ fun DashboardScreen(
 
                     if (!traffic.hasMonthlyStats) {
                         Text(
-                            text = stringResource(R.string.duration_unavailable),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "تعذّر جلب الاستهلاك الشهري من الراوتر حاليًا (month-statistics). أُعيدت المحاولة بتوكن طازج — راجع ملاحظات التشخيص بالأسفل للتفاصيل.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
@@ -584,16 +596,37 @@ fun DashboardScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                Text(
-                                    text = stringResource(R.string.label_total),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                LtrMonoText(
-                                    text = LocalNetworkHelper.formatBytes(monthTotalBytes),
-                                    fontSize = 15
-                                )
+                                Column {
+                                    Text(
+                                        text = stringResource(R.string.label_total),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LtrMonoText(
+                                        text = LocalNetworkHelper.formatBytes(monthTotalBytes),
+                                        fontSize = 15
+                                    )
+                                }
+                                if (traffic.monthDurationSeconds > 0L) {
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = "مدة الشهر",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = LocalNetworkHelper.formatDurationArabic(traffic.monthDurationSeconds),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
+                        }
+
+                        if (usageHistory.size >= 2) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            UsageHistoryChart(points = usageHistory)
                         }
                     }
                 }

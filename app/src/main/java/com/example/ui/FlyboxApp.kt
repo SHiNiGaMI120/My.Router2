@@ -13,16 +13,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,19 +54,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.ui.components.AppLockGate
 import com.example.ui.components.ConfirmActionDialog
 import com.example.ui.components.DataPlanSettingsDialog
 import com.example.ui.components.FlyboxFeedbackBanner
-import com.example.ui.screens.AdvancedSettingsScreen
 import com.example.ui.screens.BlockedDevicesScreen
 import com.example.ui.screens.ConnectedDevicesScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.FeaturesScreen
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.OrangeAccountScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.DangerCoral
 import com.example.ui.theme.OrangeBright
 import com.example.ui.theme.OrangePrimary
 import com.example.ui.viewmodel.AppTab
+import com.example.ui.viewmodel.ExtendedViewModel
 import com.example.ui.viewmodel.PendingConfirmAction
 import com.example.ui.viewmodel.RouterViewModel
 
@@ -100,27 +103,47 @@ private val Destinations = listOf(
         testTag = "nav_blocked"
     ),
     NavDestination(
-        tab = AppTab.ORANGE,
-        labelRes = R.string.nav_orange,
-        selectedIcon = Icons.Rounded.AccountCircle,
-        unselectedIcon = Icons.Outlined.AccountCircle,
-        testTag = "nav_orange"
+        tab = AppTab.FEATURES,
+        labelRes = R.string.nav_features,
+        selectedIcon = Icons.Rounded.AutoAwesome,
+        unselectedIcon = Icons.Outlined.AutoAwesome,
+        testTag = "nav_features"
     ),
     NavDestination(
-        tab = AppTab.ADVANCED,
-        labelRes = R.string.nav_advanced,
+        tab = AppTab.SETTINGS,
+        labelRes = R.string.nav_settings,
         selectedIcon = Icons.Rounded.Settings,
         unselectedIcon = Icons.Outlined.Settings,
-        testTag = "nav_advanced"
+        testTag = "nav_settings"
     )
 )
 
 @Composable
 fun FlyboxApp(
-    viewModel: RouterViewModel = viewModel()
+    shortcutAction: String? = null,
+    onShortcutHandled: () -> Unit = {},
+    viewModel: RouterViewModel = viewModel(),
+    extViewModel: ExtendedViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val extState by extViewModel.uiState.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Share the exact same authenticated HiLinkClient instance across all tabs
+    LaunchedEffect(viewModel, extViewModel) {
+        extViewModel.attachClient(viewModel.hiLinkClient)
+    }
+
+    LaunchedEffect(uiState.snapshot.traffic.hasMonthlyStats, uiState.snapshot.connectedDevices.size) {
+        extViewModel.reloadLocalData()
+    }
+
+    LaunchedEffect(shortcutAction, uiState.isAuthenticated) {
+        if (!shortcutAction.isNullOrBlank() && uiState.isAuthenticated) {
+            viewModel.handleShortcutAction(shortcutAction)
+            onShortcutHandled()
+        }
+    }
 
     // Pause auto-refresh when app goes to background
     DisposableEffect(lifecycleOwner, viewModel) {
@@ -144,6 +167,15 @@ fun FlyboxApp(
     }
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        if (extState.pinEnabled && !extState.isAppUnlocked) {
+            AppLockGate(
+                biometricEnabled = extState.biometricEnabled,
+                onVerifyPin = extViewModel::verifyPin,
+                onUnlocked = extViewModel::unlockApp
+            )
+            return@CompositionLocalProvider
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             if (!uiState.isAuthenticated) {
                 Scaffold(
@@ -192,7 +224,9 @@ fun FlyboxApp(
                                         },
                                         onOpenDevices = { viewModel.selectTab(AppTab.DEVICES) },
                                         onOpenBlocked = { viewModel.selectTab(AppTab.BLOCKED) },
-                                        onOpenOrange = { viewModel.selectTab(AppTab.ORANGE) },
+                                        onOpenFeatures = { viewModel.selectTab(AppTab.FEATURES) },
+                                        onOpenSettingsTab = { viewModel.selectTab(AppTab.SETTINGS) },
+                                        usageHistory = extState.usageHistory,
                                         onCopyMacStructureClick = viewModel::fetchMacFilterStructure
                                     )
                                     AppTab.DEVICES -> ConnectedDevicesScreen(
@@ -214,21 +248,32 @@ fun FlyboxApp(
                                             viewModel.requestConfirmAction(PendingConfirmAction.UnblockBlockedDevice(device))
                                         }
                                     )
-                                    AppTab.ADVANCED -> AdvancedSettingsScreen(
-                                        client = viewModel.hiLinkClient,
-                                        devices = uiState.snapshot.connectedDevices,
-                                        blockedDevices = uiState.snapshot.blockedDevices,
-                                        traffic = uiState.snapshot.traffic,
-                                        status = uiState.snapshot.status
+                                    AppTab.FEATURES -> FeaturesScreen(
+                                        routerState = uiState,
+                                        extState = extState,
+                                        onRefreshRouter = viewModel::refreshNow,
+                                        onSaveOrangePlan = extViewModel::saveManualOrangePlan,
+                                        onSaveWifiQr = extViewModel::saveWifiQr,
+                                        onSaveSchedules = extViewModel::saveSchedules,
+                                        onSetMonthlyAlertGb = extViewModel::setMonthlyAlertGb,
+                                        onSetSessionAlertGb = extViewModel::setSessionAlertGb,
+                                        onSetPin = extViewModel::setPin,
+                                        onClearPin = extViewModel::clearPin,
+                                        onSetBiometric = extViewModel::setBiometricEnabled,
+                                        onClearEventLog = extViewModel::clearEventLog,
+                                        onExportBackup = extViewModel::exportSafeBackup,
+                                        onImportBackup = extViewModel::importSafeBackup,
+                                        onDismissNotice = extViewModel::clearNotices
                                     )
-                                    AppTab.ORANGE -> OrangeAccountScreen(
-                                        uiState = uiState,
-                                        onSaveFeatureSettings = viewModel::saveFeatureSettings,
-                                        onFetchSms = viewModel::fetchSmsInbox,
-                                        onRefreshDevices = viewModel::refreshNow,
-                                        onFetchGuestWifi = viewModel::fetchGuestWifi,
-                                        onSetGuestWifiEnabled = viewModel::setGuestWifiEnabled,
-                                        onBack = { viewModel.selectTab(AppTab.DASHBOARD) }
+                                    AppTab.SETTINGS -> SettingsScreen(
+                                        routerState = uiState,
+                                        extState = extState,
+                                        extVm = extViewModel,
+                                        onRebootRouterNow = {
+                                            viewModel.requestConfirmAction(PendingConfirmAction.RebootRouter)
+                                        },
+                                        onRefreshDashboard = viewModel::refreshNow,
+                                        onCopyMacStructureClick = viewModel::fetchMacFilterStructure
                                     )
                                 }
                             }
@@ -261,7 +306,7 @@ fun FlyboxApp(
                                                     blockedCount = blockedCount
                                                 )
                                             },
-                                            label = { Text(stringResource(dest.labelRes)) },
+                                            label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                                             colors = NavigationRailItemDefaults.colors(
                                                 selectedIconColor = OrangeBright,
                                                 selectedTextColor = OrangeBright,
@@ -297,7 +342,7 @@ fun FlyboxApp(
                                                     blockedCount = blockedCount
                                                 )
                                             },
-                                            label = { Text(stringResource(dest.labelRes)) },
+                                            label = { Text(stringResource(dest.labelRes), maxLines = 1) },
                                             colors = NavigationBarItemDefaults.colors(
                                                 selectedIconColor = OrangeBright,
                                                 selectedTextColor = OrangeBright,
@@ -360,7 +405,7 @@ private fun NavIconWithBadge(
     val count = when (dest.tab) {
         AppTab.DEVICES -> connectedCount
         AppTab.BLOCKED -> blockedCount
-        AppTab.DASHBOARD, AppTab.ORANGE, AppTab.ADVANCED -> 0
+        AppTab.DASHBOARD, AppTab.FEATURES, AppTab.SETTINGS -> 0
     }
     if (count > 0) {
         BadgedBox(

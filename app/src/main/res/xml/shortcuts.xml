@@ -3,40 +3,34 @@
     <shortcut
         android:shortcutId="quick_block"
         android:enabled="true"
-        android:shortcutShortLabel="@string/shortcut_block_short"
-        android:shortcutLongLabel="@string/shortcut_block_long">
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_quick_block_short"
+        android:shortcutLongLabel="@string/shortcut_quick_block_long">
         <intent
-            android:action="android.intent.action.VIEW"
+            android:action="com.example.flybox.SHORTCUT_QUICK_BLOCK"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
-            android:targetClass="com.example.MainActivity">
-            <extra android:name="open_tab" android:value="blocked" />
-        </intent>
-        <categories android:name="android.shortcut.conversation" />
+            android:targetClass="com.example.MainActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="quick_reboot"
         android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_reboot_short"
         android:shortcutLongLabel="@string/shortcut_reboot_long">
         <intent
-            android:action="android.intent.action.VIEW"
+            android:action="com.example.flybox.SHORTCUT_REBOOT"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
-            android:targetClass="com.example.MainActivity">
-            <extra android:name="open_tab" android:value="advanced" />
-        </intent>
-        <categories android:name="android.shortcut.conversation" />
+            android:targetClass="com.example.MainActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="quick_guest"
         android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
         android:shortcutShortLabel="@string/shortcut_guest_short"
         android:shortcutLongLabel="@string/shortcut_guest_long">
         <intent
-            android:action="android.intent.action.VIEW"
+            android:action="com.example.flybox.SHORTCUT_GUEST_WIFI"
             android:targetPackage="com.aistudio.flybox.rtrmgq"
-            android:targetClass="com.example.MainActivity">
-            <extra android:name="open_tab" android:value="orange" />
-        </intent>
-        <categories android:name="android.shortcut.conversation" />
+            android:targetClass="com.example.MainActivity" />
     </shortcut>
 </shortcuts>

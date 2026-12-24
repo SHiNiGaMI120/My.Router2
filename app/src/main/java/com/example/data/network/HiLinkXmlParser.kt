@@ -1244,11 +1244,14 @@ object HiLinkXmlParser {
     }
 
     /**
-     * The router's legacy endpoint accepts only the flat E format. Preserve every
-     * SSID returned by the -ex read and modify only the requested SSID.
+     * Builds the sole proven payload format (E) for /api/wlan/multi-macfilter-settings:
+     * flat legacy XML covering ALL SSIDs in [ssidFilters] with WifiMacFilterStatus=2
+     * and all read WifiMacFilterMac0..N / wifihostname0..N slots, modifying only [targetSsidIndex].
+     *
+     * Formats A-D (ex-schema writes) are intentionally removed because the router rejects them with 100005.
      */
     fun buildMacFilterAttemptPayloads(
-        rawExXml: String,
+        @Suppress("UNUSED_PARAMETER") rawExXml: String,
         ssidFilters: List<SsidMacFilter>,
         targetSsidIndex: String,
         targetMac: String,
@@ -1256,223 +1259,20 @@ object HiLinkXmlParser {
         block: Boolean
     ): List<Pair<String, String>> {
         if (ssidFilters.isEmpty()) return emptyList()
-        val payload = buildLegacyFlatAllSsidsXml(
+        val normalizedMac = targetMac.trim().uppercase(Locale.US)
+        val cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32)
+        val variantE = buildLegacyFlatAllSsidsXml(
             ssidFilters = ssidFilters,
             targetSsidIndex = targetSsidIndex,
-            normalizedMac = targetMac.trim().uppercase(Locale.US),
-            cleanHostName = targetHostName.trim().ifBlank { "Device" }.take(32),
+            normalizedMac = normalizedMac,
+            cleanHostName = cleanHostName,
             block = block
         )
-        return listOf("E: legacy مسطّحة لكل الشبكات" to payload)
-    }
-
-    private fun stripXmlDeclaration(xml: String): String {
-        return xml.replace(Regex("""^\s*<\?xml[^>]*\?>\s*""", RegexOption.IGNORE_CASE), "").trim()
-    }
-
-    private fun normalizeToRequestRoot(xml: String): String {
-        val responseOpenRegex = Regex("""<\s*response(\b[^>]*)>""", RegexOption.IGNORE_CASE)
-        val responseCloseRegex = Regex("""<\s*/\s*response\s*>""", RegexOption.IGNORE_CASE)
-        var result = responseOpenRegex.find(xml)?.let { m ->
-            xml.replaceRange(m.range, "<request${m.groupValues[1]}>")
-        } ?: xml
-        result = responseCloseRegex.findAll(result).lastOrNull()?.let { m ->
-            result.replaceRange(m.range, "</request>")
-        } ?: result
-        return result
-    }
-
-    private fun renumberWhitelistBlacklistPayload(
-        requestXml: String,
-        targetSsidIndex: String,
-        normalizedMac: String,
-        cleanHostName: String,
-        block: Boolean
-    ): String {
-        var result = requestXml
-        if (block) {
-            val statusPaired = Regex(
-                """(<\s*(wifimacfilterstatus)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""",
-                RegexOption.IGNORE_CASE
-            )
-            val statusSelfClosing = Regex("""<\s*(wifimacfilterstatus)\s*/>""", RegexOption.IGNORE_CASE)
-            val pairedMatch = statusPaired.find(result)
-            val selfMatch = if (pairedMatch == null) statusSelfClosing.find(result) else null
-            result = when {
-                pairedMatch != null -> result.replaceRange(
-                    pairedMatch.range,
-                    "${pairedMatch.groupValues[1]}2${pairedMatch.groupValues[4]}"
-                )
-                selfMatch != null -> {
-                    val tag = selfMatch.groupValues[1]
-                    result.replaceRange(selfMatch.range, "<$tag>2</$tag>")
-                }
-                else -> result
-            }
+        return if (variantE.isNotBlank()) {
+            listOf("E: legacy مسطّحة لكل الشبكات" to variantE)
+        } else {
+            emptyList()
         }
-
-        val ssidBlockRegex = Regex(
-            """(<\s*Ssid\b[^>]*>)([\s\S]*?)(<\s*/\s*Ssid\s*>)""",
-            RegexOption.IGNORE_CASE
-        )
-        val indexRegex = Regex("""<\s*Index\s*>([\s\S]*?)<\s*/\s*Index\s*>""", RegexOption.IGNORE_CASE)
-        val ssidMatches = ssidBlockRegex.findAll(result).toList()
-        if (ssidMatches.isEmpty()) return result
-
-        val sb = StringBuilder(result.length + 128)
-        var cursor = 0
-        var patchedTarget = false
-
-        for (match in ssidMatches) {
-            val openTag = match.groupValues[1]
-            val inner = match.groupValues[2]
-            val closeTag = match.groupValues[3]
-            val idxValue = indexRegex.find(inner)?.groupValues?.get(1)?.trim()
-            val isTarget = !patchedTarget && idxValue == targetSsidIndex
-            if (isTarget) patchedTarget = true
-
-            sb.append(result, cursor, match.range.first)
-            sb.append(openTag)
-            sb.append(
-                rewriteSsidBlacklistRenumbered(
-                    ssidInner = inner,
-                    modifyTarget = isTarget,
-                    normalizedMac = normalizedMac,
-                    cleanHostName = cleanHostName,
-                    block = block
-                )
-            )
-            sb.append(closeTag)
-            cursor = match.range.last + 1
-        }
-        sb.append(result, cursor, result.length)
-        return sb.toString()
-    }
-
-    private fun rewriteSsidBlacklistRenumbered(
-        ssidInner: String,
-        modifyTarget: Boolean,
-        normalizedMac: String,
-        cleanHostName: String,
-        block: Boolean
-    ): String {
-        val pairedBlacklist = Regex(
-            """(<\s*(wifimacblacklist)\s*>)([\s\S]*?)(<\s*/\s*\2\s*>)""",
-            RegexOption.IGNORE_CASE
-        )
-        val selfBlacklist = Regex("""<\s*(wifimacblacklist)\s*/>""", RegexOption.IGNORE_CASE)
-
-        val pairedMatch = pairedBlacklist.find(ssidInner)
-        if (pairedMatch != null) {
-            val openTag = pairedMatch.groupValues[1]
-            val inner = pairedMatch.groupValues[3]
-            val closeTag = pairedMatch.groupValues[4]
-
-            val macSlotRegex = Regex(
-                """<\s*(WifiMacFilterMac(\d+))\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""",
-                RegexOption.IGNORE_CASE
-            )
-            val hostSlotRegex = Regex(
-                """<\s*(wifihostname(\d+))\s*(?:>([\s\S]*?)<\s*/\s*\1\s*>|/>)""",
-                RegexOption.IGNORE_CASE
-            )
-            val macMatches = macSlotRegex.findAll(inner).toList()
-            val hostMatches = hostSlotRegex.findAll(inner).toList()
-
-            val macPrefix = macMatches.firstOrNull()?.groupValues?.get(1)
-                ?.replace(Regex("\\d+$"), "") ?: "WifiMacFilterMac"
-            val hostPrefix = hostMatches.firstOrNull()?.groupValues?.get(1)
-                ?.replace(Regex("\\d+$"), "") ?: "wifihostname"
-
-            val macBySlot = sortedMapOf<Int, String>()
-            val hostBySlot = mutableMapOf<Int, String>()
-            macMatches.forEach { m ->
-                val slot = m.groupValues[2].toIntOrNull() ?: return@forEach
-                macBySlot[slot] = m.groupValues[3].trim()
-            }
-            hostMatches.forEach { h ->
-                val slot = h.groupValues[2].toIntOrNull() ?: return@forEach
-                hostBySlot[slot] = h.groupValues[3].trim()
-            }
-
-            val entries = mutableListOf<MacFilterEntry>()
-            for ((slot, mac) in macBySlot) {
-                if (mac.isNotBlank()) {
-                    entries.add(MacFilterEntry(macAddress = mac, hostName = hostBySlot[slot].orEmpty()))
-                }
-            }
-
-            if (modifyTarget) {
-                if (block) {
-                    val existingIdx = entries.indexOfFirst {
-                        it.macAddress.equals(normalizedMac, ignoreCase = true)
-                    }
-                    if (existingIdx == -1) {
-                        entries.add(MacFilterEntry(normalizedMac, cleanHostName))
-                    } else if (entries[existingIdx].hostName.isBlank()) {
-                        entries[existingIdx] = MacFilterEntry(entries[existingIdx].macAddress, cleanHostName)
-                    }
-                } else {
-                    entries.removeAll { it.macAddress.equals(normalizedMac, ignoreCase = true) }
-                }
-            }
-
-            val rebuilt = buildString {
-                entries.forEachIndexed { idx, entry ->
-                    append("<$macPrefix$idx>${escapeXml(entry.macAddress)}</$macPrefix$idx>")
-                    append("<$hostPrefix$idx>${escapeXml(entry.hostName)}</$hostPrefix$idx>")
-                }
-            }
-            return ssidInner.replaceRange(pairedMatch.range, "$openTag$rebuilt$closeTag")
-        }
-
-        val selfMatch = selfBlacklist.find(ssidInner)
-        if (selfMatch != null && modifyTarget && block) {
-            val tag = selfMatch.groupValues[1]
-            val replacement = "<$tag><WifiMacFilterMac0>${escapeXml(normalizedMac)}</WifiMacFilterMac0>" +
-                "<wifihostname0>${escapeXml(cleanHostName)}</wifihostname0></$tag>"
-            return ssidInner.replaceRange(selfMatch.range, replacement)
-        }
-
-        return ssidInner
-    }
-
-    private fun keepOnlyTargetSsid(requestXml: String, targetSsidIndex: String): String {
-        val ssidsRegex = Regex(
-            """(<\s*Ssids\b[^>]*>)([\s\S]*?)(<\s*/\s*Ssids\s*>)""",
-            RegexOption.IGNORE_CASE
-        )
-        val ssidsMatch = ssidsRegex.find(requestXml) ?: return requestXml
-        val openSsids = ssidsMatch.groupValues[1]
-        val innerSsids = ssidsMatch.groupValues[2]
-        val closeSsids = ssidsMatch.groupValues[3]
-
-        val ssidBlockRegex = Regex(
-            """<\s*Ssid\b[^>]*>[\s\S]*?<\s*/\s*Ssid\s*>""",
-            RegexOption.IGNORE_CASE
-        )
-        val indexRegex = Regex("""<\s*Index\s*>([\s\S]*?)<\s*/\s*Index\s*>""", RegexOption.IGNORE_CASE)
-        val ssidMatches = ssidBlockRegex.findAll(innerSsids).toList()
-        if (ssidMatches.isEmpty()) return requestXml
-
-        val targetBlock = ssidMatches.firstOrNull { m ->
-            indexRegex.find(m.value)?.groupValues?.get(1)?.trim() == targetSsidIndex
-        } ?: ssidMatches.first()
-
-        return requestXml.replaceRange(ssidsMatch.range, "$openSsids${targetBlock.value}$closeSsids")
-    }
-
-    private fun removeRootEnableTag(requestXml: String): String {
-        val ssidsStart = Regex("""<\s*Ssids\b""", RegexOption.IGNORE_CASE).find(requestXml)?.range?.first
-            ?: requestXml.length
-        val prefix = requestXml.substring(0, ssidsStart)
-        val suffix = requestXml.substring(ssidsStart)
-        val enableRegex = Regex(
-            """<\s*enable\s*(?:>[\s\S]*?<\s*/\s*enable\s*>|/>)""",
-            RegexOption.IGNORE_CASE
-        )
-        val match = enableRegex.find(prefix) ?: return requestXml
-        return prefix.replaceRange(match.range, "") + suffix
     }
 
     private fun buildLegacyFlatAllSsidsXml(

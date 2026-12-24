@@ -6,6 +6,16 @@
     <string name="nav_home">الرئيسية</string>
     <string name="nav_devices">الأجهزة</string>
     <string name="nav_blocked">المحظورة</string>
+    <string name="nav_features">المزايا</string>
+    <string name="nav_settings">الإعدادات</string>
+
+    <!-- App Shortcuts -->
+    <string name="shortcut_quick_block_short">حظر سريع</string>
+    <string name="shortcut_quick_block_long">حظر سريع للأجهزة</string>
+    <string name="shortcut_reboot_short">إعادة تشغيل</string>
+    <string name="shortcut_reboot_long">إعادة تشغيل الراوتر</string>
+    <string name="shortcut_guest_short">شبكة ضيوف</string>
+    <string name="shortcut_guest_long">التحكم في شبكة الضيوف</string>
 
     <!-- Login -->
     <string name="login_title">الاتصال بالراوتر</string>

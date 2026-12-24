@@ -2,8 +2,6 @@ package com.example.data.network
 
 import com.example.data.model.DashboardSnapshot
 import com.example.data.model.DiagnosticsInfo
-import com.example.data.model.GuestWifiState
-import com.example.data.model.RouterSms
 import com.example.data.model.MacFilterState
 import com.example.data.model.NetworkStatus
 import com.example.data.model.RouterCredentials
@@ -56,6 +54,9 @@ class HiLinkClient(
 
     @Volatile
     private var lastChallengeDiagnostic: String? = null
+
+    @Volatile
+    private var preferLegacyLogin: Boolean = false
 
     private val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
@@ -180,9 +181,18 @@ class HiLinkClient(
         }
     }
 
+    private fun clientForCurrentNetwork(): OkHttpClient {
+        val wifiNet = localNetworkHelper.findWifiOrLanNetwork()
+        return if (wifiNet != null) {
+            client.newBuilder().socketFactory(wifiNet.socketFactory).build()
+        } else {
+            client
+        }
+    }
+
     private fun executeRaw(request: Request): Pair<Int, String> {
         return try {
-            client.newCall(request).execute().use { response ->
+            clientForCurrentNetwork().newCall(request).execute().use { response ->
                 captureResponseMeta(response)
                 val body = response.body?.string().orEmpty()
                 response.code to body
@@ -223,6 +233,15 @@ class HiLinkClient(
     }
 
     private fun getRequest(host: String, path: String, token: String? = peekTokenOrNull()): Pair<Int, String> {
+        return getRequestWithHeaders(host, path, token, emptyMap())
+    }
+
+    private fun getRequestWithHeaders(
+        host: String,
+        path: String,
+        token: String? = peekTokenOrNull(),
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Pair<Int, String> {
         val builder = Request.Builder()
             .url("${baseUrl(host)}$path")
             .get()
@@ -231,8 +250,128 @@ class HiLinkClient(
         if (!token.isNullOrBlank()) {
             builder.header("__RequestVerificationToken", token)
         }
+        extraHeaders.forEach { (key, value) ->
+            builder.header(key, value)
+        }
         return executeRaw(builder.build())
     }
+
+    internal suspend fun <T> withOperationLock(block: suspend (host: String) -> T): T =
+        withContext(Dispatchers.IO) {
+            operationMutex.withLock {
+                val creds = currentCredentials ?: throw RouterException(
+                    type = RouterErrorType.SESSION_EXPIRED,
+                    message = "انتهت الجلسة. يرجى تسجيل الدخول مجددًا.",
+                    reloginFailed = true
+                )
+                ensureLocalWifiReady(creds.host)
+                block(creds.host)
+            }
+        }
+
+    internal fun rawGetWithFreshToken(host: String, path: String): Pair<Int, String> {
+        val origin = baseUrl(host)
+        val headers = mapOf("Referer" to "$origin/", "Origin" to origin, "Connection" to "close")
+        val freshToken = runCatching { fetchFreshSesTokToken(host) }.getOrNull()
+        return getRequestWithHeaders(host, path, token = freshToken, extraHeaders = headers)
+    }
+
+    internal fun rawGetNoRetry(host: String, path: String): Pair<Int, String> {
+        return getRequest(host, path, token = peekTokenOrNull())
+    }
+
+    internal suspend fun authenticatedGet(
+        host: String,
+        path: String,
+        freshToken: Boolean = true
+    ): Pair<Int, String> {
+        val origin = baseUrl(host)
+        val headers = mapOf("Referer" to "$origin/", "Origin" to origin, "Connection" to "close")
+        val creds = currentCredentials
+        var didRelogin = false
+        for (attempt in 0..1) {
+            try {
+                if (attempt > 0) client.connectionPool.evictAll()
+                val token = if (freshToken) runCatching { fetchFreshSesTokToken(host) }.getOrNull() else peekTokenOrNull()
+                val (code, body) = getRequestWithHeaders(host, path, token = token, extraHeaders = headers)
+                val err = HiLinkXmlParser.parseErrorCode(body)
+                if (err != null && isAuthOrSessionError(err) && !didRelogin && creds != null) {
+                    didRelogin = true
+                    authMutex.withLock { loginInternal(creds) }
+                    continue
+                }
+                return code to body
+            } catch (e: RouterException) {
+                if (attempt == 0 && (isBrokenPipe(e) || (isAuthOrSessionError(e.errorCode.orEmpty()) && !didRelogin && creds != null))) {
+                    if (isAuthOrSessionError(e.errorCode.orEmpty()) && creds != null) {
+                        didRelogin = true
+                        authMutex.withLock { loginInternal(creds) }
+                    } else {
+                        delay(400L)
+                    }
+                    continue
+                }
+                throw e
+            }
+        }
+        return 0 to ""
+    }
+
+    internal suspend fun authenticatedPostXml(
+        host: String,
+        path: String,
+        xmlBody: String
+    ): Pair<Int, String> {
+        val origin = baseUrl(host)
+        val headers = mapOf("Referer" to "$origin/", "Origin" to origin, "Connection" to "close")
+        val creds = currentCredentials
+        var didRelogin = false
+        for (attempt in 0..1) {
+            try {
+                if (attempt > 0) {
+                    client.connectionPool.evictAll()
+                    delay(500L)
+                }
+                val token = try {
+                    fetchFreshSesTokToken(host)
+                } catch (te: RouterException) {
+                    if (!didRelogin && creds != null &&
+                        (te.type == RouterErrorType.SESSION_EXPIRED || te.type == RouterErrorType.TOKEN_ERROR || te.type == RouterErrorType.UNAUTHORIZED)
+                    ) {
+                        didRelogin = true
+                        authMutex.withLock { loginInternal(creds) }
+                        continue
+                    }
+                    throw te
+                }
+                val (code, body) = postXmlRequest(host, path, xmlBody, token = token, extraHeaders = headers)
+                val err = HiLinkXmlParser.parseErrorCode(body)
+                if (err != null && isAuthOrSessionError(err) && !didRelogin && creds != null) {
+                    didRelogin = true
+                    authMutex.withLock { loginInternal(creds) }
+                    continue
+                }
+                return code to body
+            } catch (e: RouterException) {
+                if (attempt == 0 && isBrokenPipe(e)) {
+                    continue
+                }
+                if (attempt == 0 && isAuthOrSessionError(e.errorCode.orEmpty()) && !didRelogin && creds != null) {
+                    didRelogin = true
+                    authMutex.withLock { loginInternal(creds) }
+                    continue
+                }
+                throw e
+            }
+        }
+        return 0 to ""
+    }
+
+    internal fun currentHostOrNull(): String? = currentCredentials?.host
+
+    internal fun isSessionErrorCode(code: String?): Boolean = !code.isNullOrBlank() && isAuthOrSessionError(code)
+
+    internal fun isVpnActive(): Boolean = localNetworkHelper.isVpnActive()
 
     private fun postXmlRequest(
         host: String,
@@ -386,6 +525,14 @@ class HiLinkClient(
 
         lastStatePasswordType = stateLogin?.passwordType?.toString() ?: "غير متاح"
 
+        // Once legacy succeeded after 108006 on this router, skip repeating SCRAM on re-logins.
+        if (preferLegacyLogin) {
+            attemptLegacyLogin(cleanCreds)
+            currentCredentials = cleanCreds
+            loginModeLabel = "SHA-256 / Base64 (مباشر - legacy) • password_type=$lastStatePasswordType"
+            return
+        }
+
         // Always attempt SCRAM first; fallback to legacy if challenge_login returned 404/405
         // OR once with a fresh session/token when authentication_login returns 108006.
         val scramSupported = try {
@@ -399,6 +546,7 @@ class HiLinkClient(
                 clearSession()
                 refreshSessionAndToken(cleanCreds.host)
                 attemptLegacyLogin(cleanCreds)
+                preferLegacyLogin = true
                 currentCredentials = cleanCreds
                 loginModeLabel = "SHA-256 / Base64 (احتياطي بعد 108006) • password_type=$lastStatePasswordType"
                 lastChallengeDiagnostic = listOfNotNull(
@@ -423,6 +571,7 @@ class HiLinkClient(
 
         // Legacy SHA-256 + Base64 login runs strictly when challenge_login returned 404/405
         attemptLegacyLogin(cleanCreds)
+        preferLegacyLogin = true
         currentCredentials = cleanCreds
         loginModeLabel = "SHA-256 / Base64 (احتياطي) • password_type=$lastStatePasswordType"
     }
@@ -923,8 +1072,8 @@ class HiLinkClient(
                 )
             }
 
-            // Stage 2: Build and send only the flat legacy E payload for all SSIDs.
-            // POST uses a fresh SesTokInfo token; the result is verified by re-reading the -ex endpoint.
+            // Stage 2: Read full structure from multi-macfilter-settings-ex and try each payload A..E in order
+            // via POST /api/wlan/multi-macfilter-settings with a fresh SesTokInfo token per attempt.
             val initialExFilter = if (currentFilter.endpointUsed == MAC_FILTER_EX_ENDPOINT &&
                 HiLinkXmlParser.isExMacFilterXml(currentFilter.rawXml)
             ) {
@@ -1282,53 +1431,64 @@ class HiLinkClient(
     private fun readMonitoringXmlWithReason(
         host: String,
         endpoint: String,
-        label: String
+        label: String,
+        creds: RouterCredentials? = currentCredentials
     ): MonitoringFetchResult {
-        fun attempt(): MonitoringFetchResult {
-            return try {
-                // Monitoring endpoints on this firmware require their own fresh token.
-                val freshToken = fetchFreshSesTokToken(host)
-                val (code, body) = getRequest(host, endpoint, token = freshToken)
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
-                when {
-                    errCode != null -> MonitoringFetchResult(
-                        failureReason = "$label: كود خطأ $errCode (HTTP $code)"
-                    )
-                    code !in 200..299 -> MonitoringFetchResult(
-                        failureReason = "$label: HTTP $code"
-                    )
-                    body.isBlank() -> MonitoringFetchResult(
-                        failureReason = "$label: رد فارغ (HTTP $code)"
-                    )
-                    else -> MonitoringFetchResult(body = body)
+        val origin = baseUrl(host)
+        val headers = mapOf(
+            "Referer" to "$origin/",
+            "Origin" to origin,
+            "Connection" to "close"
+        )
+        var lastReason: String? = null
+        var didRelogin = false
+
+        for (attempt in 0..1) {
+            try {
+                if (attempt > 0) {
+                    client.connectionPool.evictAll()
                 }
+                val freshToken = runCatching { fetchFreshSesTokToken(host) }.getOrNull()
+                val (code, body) = getRequestWithHeaders(host, endpoint, token = freshToken, extraHeaders = headers)
+                val errCode = HiLinkXmlParser.parseErrorCode(body)
+                if (errCode != null) {
+                    if (isAuthOrSessionError(errCode) && attempt == 0 && !didRelogin && creds != null) {
+                        didRelogin = true
+                        runCatching { performLoginAttempt(creds) }
+                        continue
+                    }
+                    lastReason = "$label: كود خطأ $errCode (HTTP $code)"
+                    if (attempt == 0) continue
+                    return MonitoringFetchResult(failureReason = lastReason)
+                }
+                if (code !in 200..299) {
+                    lastReason = "$label: HTTP $code"
+                    if (attempt == 0) continue
+                    return MonitoringFetchResult(failureReason = lastReason)
+                }
+                if (body.isBlank()) {
+                    lastReason = "$label: رد فارغ (HTTP $code)"
+                    if (attempt == 0) continue
+                    return MonitoringFetchResult(failureReason = lastReason)
+                }
+                return MonitoringFetchResult(body = body)
             } catch (e: RouterException) {
-                MonitoringFetchResult(
-                    failureReason = "$label: ${e.errorCode?.let { "كود $it - " } ?: ""}${e.message}"
-                )
+                lastReason = "$label: ${e.errorCode?.let { "كود $it - " } ?: ""}${e.message}"
+                if (attempt == 0) {
+                    if (isAuthOrSessionError(e.errorCode.orEmpty()) && !didRelogin && creds != null) {
+                        didRelogin = true
+                        runCatching { performLoginAttempt(creds) }
+                    }
+                    continue
+                }
+                return MonitoringFetchResult(failureReason = lastReason)
             } catch (e: Exception) {
-                MonitoringFetchResult(
-                    failureReason = "$label: ${e.javaClass.simpleName}"
-                )
+                lastReason = "$label: ${e.javaClass.simpleName}"
+                if (attempt == 0) continue
+                return MonitoringFetchResult(failureReason = lastReason)
             }
         }
-
-        val first = attempt()
-        if (first.body != null) return first
-
-        // The Flybox may leave a stale keep-alive connection after monitoring calls.
-        // Evict the pool, wait briefly, then retry once with a newly fetched token.
-        client.connectionPool.evictAll()
-        try {
-            Thread.sleep(700L)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-            return first
-        }
-        val retry = attempt()
-        return if (retry.body != null) retry else MonitoringFetchResult(
-            failureReason = "${first.failureReason}; إعادة المحاولة: ${retry.failureReason}"
-        )
+        return MonitoringFetchResult(failureReason = lastReason ?: "$label: فشل غير معروف")
     }
 
     private fun fetchDashboardSnapshotInternal(creds: RouterCredentials): DashboardSnapshot {
@@ -1492,276 +1652,6 @@ class HiLinkClient(
                 }
                 val structure = HiLinkXmlParser.extractSanitizedMacFilterStructure(body)
                 "endpoint: $MAC_FILTER_EX_ENDPOINT (HTTP $code, ${body.toByteArray(Charsets.UTF_8).size} بايت)\n$structure"
-            }
-        }
-    }
-
-
-    /** Read-only SMS inbox of the router SIM (standard HiLink endpoint). */
-    suspend fun fetchSmsInbox(): List<RouterSms> = withContext(Dispatchers.IO) {
-        operationMutex.withLock {
-            executeWithAutoRelogin { creds ->
-                val freshToken = fetchFreshSesTokToken(creds.host)
-                val payload = "<request><PageIndex>1</PageIndex><ReadCount>20</ReadCount>" +
-                    "<BoxType>1</BoxType><SortType>0</SortType><Ascending>0</Ascending>" +
-                    "<UnreadPreferred>0</UnreadPreferred></request>"
-                val (code, body) = postXmlRequest(
-                    host = creds.host,
-                    path = "/api/sms/sms-list",
-                    xmlBody = payload,
-                    token = freshToken
-                )
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
-                if (errCode != null && isAuthOrSessionError(errCode)) {
-                    // 100003/12500x: let executeWithAutoRelogin re-login once
-                    // and retry with a fresh SesTokInfo token.
-                    throw mapHiLinkError(errCode)
-                }
-                if (errCode != null || code !in 200..299) {
-                    throw RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "تعذّر قراءة رسائل SMS من الشريحة (HTTP $code" +
-                            (errCode?.let { "، كود $it" } ?: "") + ").",
-                        errorCode = errCode
-                    )
-                }
-                parseSmsList(body)
-            }
-        }
-    }
-
-    private fun parseSmsList(body: String): List<RouterSms> {
-        fun tag(block: String, name: String): String =
-            Regex("<$name>(.*?)</$name>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-                .find(block)?.groupValues?.get(1)?.trim()
-                ?.replace("&lt;", "<")?.replace("&gt;", ">")
-                ?.replace("&quot;", "\"")?.replace("&amp;", "&")
-                ?: ""
-        return Regex("<Message>(.*?)</Message>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .findAll(body)
-            .map { match ->
-                val block = match.groupValues[1]
-                RouterSms(
-                    phone = tag(block, "Phone"),
-                    content = tag(block, "Content"),
-                    date = tag(block, "Date")
-                )
-            }
-            .filter { it.content.isNotBlank() || it.phone.isNotBlank() }
-            .toList()
-    }
-
-    /**
-     * Guest Wi-Fi: read /api/wlan/multi-basic-settings and look for an SSID whose
-     * name marks it as guest. If none exists, report unsupported honestly.
-     */
-    suspend fun fetchGuestWifiState(): GuestWifiState = withContext(Dispatchers.IO) {
-        operationMutex.withLock {
-            executeWithAutoRelogin { creds ->
-                val (code, body) = getRequest(creds.host, "/api/wlan/multi-basic-settings")
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
-                if (errCode != null && isAuthOrSessionError(errCode)) {
-                    throw mapHiLinkError(errCode)
-                }
-                if (errCode != null || code !in 200..299 || body.isBlank()) {
-                    GuestWifiState(
-                        supported = false,
-                        message = "الراوتر مش بيطلع إعدادات شبكة الضيوف (HTTP $code" +
-                            (errCode?.let { "، كود $it" } ?: "") + ")."
-                    )
-                } else {
-                    val guest = findGuestSsid(body)
-                    if (guest == null) {
-                        GuestWifiState(
-                            supported = false,
-                            message = "مفيش شبكة ضيوف ظاهرة في إعدادات الراوتر، فالتحكم فيها غير متاح من التطبيق."
-                        )
-                    } else {
-                        GuestWifiState(
-                            supported = true,
-                            enabled = guest.second,
-                            ssidName = guest.first
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    suspend fun setGuestWifiEnabled(enabled: Boolean): GuestWifiState = withContext(Dispatchers.IO) {
-        operationMutex.withLock {
-            executeWithAutoRelogin { creds ->
-                val (code, body) = getRequest(creds.host, "/api/wlan/multi-basic-settings")
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
-                if (errCode != null || code !in 200..299 || body.isBlank()) {
-                    throw RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "تعذّر قراءة إعدادات الواي فاي من الراوتر (HTTP $code).",
-                        errorCode = errCode
-                    )
-                }
-                val guest = findGuestSsid(body) ?: throw RouterException(
-                    type = RouterErrorType.API_ERROR,
-                    message = "مفيش شبكة ضيوف ظاهرة في إعدادات الراوتر."
-                )
-                val requestXml = buildGuestToggleXml(body, guest.first, enabled)
-                    ?: throw RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "بنية إعدادات الواي فاي غير مفهومة، فما اتبعتش أي تعديل."
-                    )
-                val freshToken = fetchFreshSesTokToken(creds.host)
-                val (postCode, postBody) = postXmlRequest(
-                    host = creds.host,
-                    path = "/api/wlan/multi-basic-settings",
-                    xmlBody = requestXml,
-                    token = freshToken
-                )
-                val postErr = HiLinkXmlParser.parseErrorCode(postBody)
-                if (postErr != null || postCode !in 200..299 || !HiLinkXmlParser.isOkResponse(postBody)) {
-                    throw RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "رفض الراوتر تعديل شبكة الضيوف (HTTP $postCode" +
-                            (postErr?.let { "، كود $it" } ?: "") + ").",
-                        errorCode = postErr
-                    )
-                }
-                GuestWifiState(supported = true, enabled = enabled, ssidName = guest.first)
-            }
-        }
-    }
-
-    /** Returns guest SSID name to enabled flag, or null when no guest SSID exists. */
-    private fun findGuestSsid(body: String): Pair<String, Boolean>? {
-        val ssidBlocks = Regex("<Ssid>(.*?)</Ssid>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-            .findAll(body).map { it.groupValues[1] }.toList()
-        for (block in ssidBlocks) {
-            val name = Regex("<WifiSsid>(.*?)</WifiSsid>", RegexOption.IGNORE_CASE)
-                .find(block)?.groupValues?.get(1)?.trim()
-                ?: Regex("<SsidName>(.*?)</SsidName>", RegexOption.IGNORE_CASE)
-                    .find(block)?.groupValues?.get(1)?.trim()
-                ?: continue
-            val lower = name.lowercase()
-            val isGuest = lower.contains("guest") || name.contains("ضيوف") ||
-                Regex("<WifiIsGuest>(1)</WifiIsGuest>", RegexOption.IGNORE_CASE).containsMatchIn(block) ||
-                Regex("<IsGuestSsid>(1)</IsGuestSsid>", RegexOption.IGNORE_CASE).containsMatchIn(block)
-            if (isGuest) {
-                val enable = Regex("<WifiEnable>(.*?)</WifiEnable>", RegexOption.IGNORE_CASE)
-                    .find(block)?.groupValues?.get(1)?.trim()
-                return name to (enable == "1")
-            }
-        }
-        return null
-    }
-
-    private fun buildGuestToggleXml(body: String, guestName: String, enabled: Boolean): String? {
-        val ssidRegex = Regex("<Ssid>.*?</Ssid>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-        var replaced = false
-        val updated = ssidRegex.replace(body) { match ->
-            val block = match.value
-            if (!replaced && block.contains(guestName) &&
-                Regex("<WifiEnable>.*?</WifiEnable>", RegexOption.IGNORE_CASE).containsMatchIn(block)
-            ) {
-                replaced = true
-                Regex("<WifiEnable>.*?</WifiEnable>", RegexOption.IGNORE_CASE)
-                    .replace(block, "<WifiEnable>${if (enabled) 1 else 0}</WifiEnable>")
-            } else {
-                block
-            }
-        }
-        if (!replaced) return null
-        return updated
-            .replace(Regex("<response>", RegexOption.IGNORE_CASE), "<request>")
-            .replace(Regex("</response>", RegexOption.IGNORE_CASE), "</request>")
-    }
-
-    /**
-     * Generic authenticated GET for advanced settings pages.
-     * Throws RouterException with the router error code when refused;
-     * session errors trigger one silent re-login via executeWithAutoRelogin.
-     */
-    suspend fun advancedGet(path: String): String = withContext(Dispatchers.IO) {
-        operationMutex.withLock {
-            executeWithAutoRelogin { creds ->
-                val (code, body) = getRequest(creds.host, path)
-                val errCode = HiLinkXmlParser.parseErrorCode(body)
-                if (errCode != null) throw mapHiLinkError(errCode)
-                if (code !in 200..299 || body.isBlank()) {
-                    throw RouterException(
-                        type = RouterErrorType.API_ERROR,
-                        message = "رفض الراوتر قراءة $path (HTTP $code)."
-                    )
-                }
-                body
-            }
-        }
-    }
-
-    /**
-     * Generic authenticated POST with a fresh SesTokInfo token.
-     * When requireOk is true the router must answer OK, otherwise the
-     * exact HTTP/error code is surfaced to the user (never fake success).
-     */
-    suspend fun advancedPost(path: String, xmlBody: String, requireOk: Boolean = true): String =
-        withContext(Dispatchers.IO) {
-            operationMutex.withLock {
-                executeWithAutoRelogin { creds ->
-                    val freshToken = fetchFreshSesTokToken(creds.host)
-                    val (code, body) = postXmlRequest(
-                        host = creds.host,
-                        path = path,
-                        xmlBody = xmlBody,
-                        token = freshToken
-                    )
-                    val errCode = HiLinkXmlParser.parseErrorCode(body)
-                    if (errCode != null) throw mapHiLinkError(errCode)
-                    if (code !in 200..299) {
-                        throw RouterException(
-                            type = RouterErrorType.API_ERROR,
-                            message = "رفض الراوتر تنفيذ $path (HTTP $code)."
-                        )
-                    }
-                    if (requireOk && !HiLinkXmlParser.isOkResponse(body)) {
-                        throw RouterException(
-                            type = RouterErrorType.API_ERROR,
-                            message = "الراوتر ما أكدش تنفيذ $path، فاعتبرناه ما اتنفذش."
-                        )
-                    }
-                    body
-                }
-            }
-        }
-
-    /**
-     * Read-only endpoint discovery: GET each candidate path and report
-     * HTTP status, router error code, size and tag names only.
-     * Never includes values, passwords or tokens, so it is safe to copy.
-     */
-    suspend fun advancedProbe(paths: List<String>): String = withContext(Dispatchers.IO) {
-        operationMutex.withLock {
-            executeWithAutoRelogin { creds ->
-                buildString {
-                    appendLine("تقرير فحص مسارات الراوتر (قراءة فقط، من غير قيم أو باسورد أو توكن)")
-                    for (path in paths) {
-                        try {
-                            val (code, body) = getRequest(creds.host, path)
-                            val errCode = HiLinkXmlParser.parseErrorCode(body)
-                            val tags = extractSafeTagNames(body)
-                            appendLine(
-                                "$path -> HTTP $code" +
-                                    (errCode?.let { "، كود $it" } ?: "، OK") +
-                                    "، ${body.toByteArray(Charsets.UTF_8).size} بايت، وسوم: $tags"
-                            )
-                        } catch (e: RouterException) {
-                            if (e.type == RouterErrorType.SESSION_EXPIRED ||
-                                e.type == RouterErrorType.UNAUTHORIZED ||
-                                e.type == RouterErrorType.TOKEN_ERROR
-                            ) throw e
-                            appendLine("$path -> فشل: ${e.message}")
-                        } catch (e: Exception) {
-                            appendLine("$path -> فشل: ${e.javaClass.simpleName}")
-                        }
-                    }
-                }.trim()
             }
         }
     }

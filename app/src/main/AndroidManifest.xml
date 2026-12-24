@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:allowBackup="false"
@@ -31,30 +32,28 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
         <receiver
-            android:name=".data.schedule.RouterAlarmReceiver"
-            android:enabled="true"
-            android:exported="false">
+            android:name=".background.ScheduleAlarmReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".background.BootReceiver"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="com.example.action.SCHEDULED_REBOOT" />
-                <action android:name="com.example.action.SCHEDULED_BLOCK_START" />
-                <action android:name="com.example.action.SCHEDULED_BLOCK_END" />
-                <action android:name="com.example.action.DEVICE_CHECK" />
-                <action android:name="com.example.action.WIFI_ON" />
-                <action android:name="com.example.action.WIFI_OFF" />
             </intent-filter>
         </receiver>
+
         <receiver
-            android:name=".widget.RouterWidgetProvider"
-            android:exported="false"
-            android:label="راوتري Flybox">
+            android:name=".widget.FlyboxWidgetProvider"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/router_widget_info" />
+                android:resource="@xml/flybox_widget_info" />
         </receiver>
     </application>
 
